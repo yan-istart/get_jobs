@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>51job 实际主列表结构</title>
+<!-- 从给定搜索页提取结构，岗位和公司信息已替换；提交仅访问测试路由。 -->
+<div id="notice" role="alert"></div>
+<div class="joblist">
+  <div class="joblist-item"><div class="joblist-item-job-wrapper">
+    <div class="joblist-item-job sensors_exposure" sensorsdata='{"jobId":101, "jobTitle":"测试岗位一"}'>
+      <div class="ick" onclick="throw new Error('不应点击复选框')"></div>
+      <div class="joblist-item-left"><div class="joblist-item-jobname"><div class="job-info text-cut"><span class="jname text-cut" title="测试岗位一">测试岗位一</span></div></div></div>
+      <div class="joblist-item-right"><a class="comp" href="https://jobs.51job.com/all/coCompanyOne.html" target="_blank"><span class="cname text-cut">测试公司一</span></a>
+        <div class="br"><div class="chat"><span>去聊聊</span></div><button class="btn apply" track-type="searchTrackButtonClick" event-type="99" trace-name="申请职位-职位下" onclick="fetch('/fixture/apply?jobId=101',{method:'POST'}).then(()=>document.querySelector('#notice').textContent='申请成功')"> 投递 </button></div>
+      </div>
+    </div>
+  </div></div>
+  <div class="joblist-item"><div class="joblist-item-job-wrapper">
+    <div class="joblist-item-job sensors_exposure" sensorsdata='{"jobTitle":"测试岗位二","jobId":"102"}'>
+      <div class="ick" onclick="throw new Error('不应点击复选框')"></div>
+      <div class="joblist-item-left"><div class="joblist-item-jobname"><div class="job-info text-cut"><span class="jname text-cut">测试岗位二</span></div></div></div>
+      <div class="joblist-item-right"><a class="comp" href="https://jobs.51job.com/all/coCompanyTwo.html" target="_blank"><span class="cname text-cut">测试公司二</span></a>
+        <div class="br"><button class="btn apply" onclick="fetch('/fixture/apply?jobId=102',{method:'POST'}).then(()=>document.querySelector('#notice').textContent='申请成功')"> 投递 </button></div>
+      </div>
+    </div>
+  </div></div>
+</div>
+<div class="recommend"><a href="/pc/jobdetail?jobId=999">页面下方推荐岗位</a><button onclick="fetch('/fixture/wrong-recommend',{method:'POST'})">投递</button></div>
+</html>

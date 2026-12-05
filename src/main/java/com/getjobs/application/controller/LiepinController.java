@@ -15,7 +15,6 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * 猎聘控制器
@@ -85,15 +84,16 @@ public class LiepinController {
                 response.put("success", false);
                 response.put("message", "猎聘任务已在运行中，请等待当前任务完成");
                 response.put("status", "running");
-                return ResponseEntity.badRequest().body(response);
+                return ResponseEntity.status(409).body(response);
             }
 
             // 异步启动新任务
-            CompletableFuture.runAsync(() -> {
-                liepinJobService.executeDelivery(progressMessage -> {
-                    log.info("[{}] {}", progressMessage.getPlatform(), progressMessage.getMessage());
-                });
+            boolean accepted = liepinJobService.startDelivery(progressMessage -> {
+                log.info("[{}] {}", progressMessage.getPlatform(), progressMessage.getMessage());
             });
+            if (!accepted) {
+                return ResponseEntity.status(409).body(Map.of("success", false, "status", "running", "message", "本平台任务已在运行中"));
+            }
 
             response.put("success", true);
             response.put("message", "猎聘任务启动成功");

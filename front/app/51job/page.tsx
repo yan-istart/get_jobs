@@ -30,7 +30,7 @@ const MAX_SALARY_SELECTIONS = 5
 export default function Job51Page() {
   const API = process.env.API_BASE_URL || `${API_BASE}`
   const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const { isRunning: isDelivering, setIsRunning: setIsDelivering, refresh: refreshDeliveryStatus } = usePlatformRunning('51job')
+  const { isRunning: isDelivering, startDelivery, stopDelivery, refresh: refreshDeliveryStatus } = usePlatformRunning('51job')
   const [checkingLogin, setCheckingLogin] = useState(true)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
@@ -273,54 +273,9 @@ export default function Job51Page() {
     })()
   }, [])
 
-  const handleStartDelivery = async () => {
-    try {
-      setIsDelivering(true)
-      const response = await fetch(`${API}/api/51job/start`, { method: 'POST' })
-      const data = await response.json()
-      if (!data.success) {
-        console.warn('[51job] 启动失败：', data.message)
-        setIsDelivering(false)
-        refreshDeliveryStatus()
-      }
-    } catch (error) {
-      console.error('[51job] 启动投递失败：', error)
-      setIsDelivering(false)
-      refreshDeliveryStatus()
-    }
-  }
+  const handleStartDelivery = () => startDelivery()
 
-  const handleStopDelivery = async () => {
-    try {
-      const response = await fetch(`${API}/api/51job/stop`, { method: 'POST' })
-      if (!response.ok) {
-        // 后端返回错误状态码，恢复按钮
-        console.warn('[51job] 停止投递请求失败，状态码:', response.status)
-        setIsDelivering(false)
-        refreshDeliveryStatus()
-        return
-      }
-      
-      const data = await response.json()
-      console.log('[51job] 停止投递响应:', data)
-      
-      // 根据后端返回结果切换按钮状态
-      if (data.success) {
-        // 停止成功，恢复按钮
-        setIsDelivering(false)
-      } else {
-        // 停止失败（可能任务未运行），也恢复按钮
-        console.warn('[51job] 停止投递失败:', data.message)
-        setIsDelivering(false)
-      }
-      refreshDeliveryStatus()
-    } catch (error) {
-      // 网络异常或后端未启动，恢复按钮状态
-      console.error('[51job] 停止投递请求异常:', error)
-      setIsDelivering(false)
-      refreshDeliveryStatus()
-    }
-  }
+  const handleStopDelivery = () => stopDelivery()
 
   const triggerLogout = async () => {
     try {

@@ -115,7 +115,7 @@ export default function BossPage() {
   const [blacklistType, setBlacklistType] = useState('company') // 默认为公司
   const [loading, setLoading] = useState(true)
   const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const { isRunning: isDelivering, setIsRunning: setIsDelivering, refresh: refreshDeliveryStatus } = usePlatformRunning('boss')
+  const { isRunning: isDelivering, startDelivery, stopDelivery, refresh: refreshDeliveryStatus } = usePlatformRunning('boss')
   const [checkingLogin, setCheckingLogin] = useState(true)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
@@ -583,62 +583,9 @@ export default function BossPage() {
     }
   }
 
-  const handleStartDelivery = async () => {
-    try {
-      setIsDelivering(true)
-      const response = await fetch(`${API_BASE}/api/boss/start`, {
-        method: 'POST',
-      })
-      const data = await response.json()
+  const handleStartDelivery = () => startDelivery()
 
-      if (data.success) {
-        // 启动成功：不弹框，进度通过 SSE 推送
-      } else {
-        // 启动失败必须让用户看见。
-        // 之前这里只写 console.warn，后端返回"请先登录"或"任务已在运行中"时，
-        // 界面上一点反应都没有，看着就像按钮坏了。
-        console.warn('启动失败：', data.message)
-        setSaveResult({ success: false, title: '启动失败', message: data.message || '启动投递失败，请查看后端日志' })
-        setShowSaveDialog(true)
-        setIsDelivering(false)
-        refreshDeliveryStatus()
-      }
-    } catch (error) {
-      console.error('Failed to start delivery:', error)
-      setSaveResult({
-        success: false,
-        title: '启动失败',
-        message: `无法连接后端服务（${API_BASE}），请确认服务已启动`,
-      })
-      setShowSaveDialog(true)
-      setIsDelivering(false)
-      refreshDeliveryStatus()
-    }
-  }
-
-  const handleStopDelivery = async () => {
-    try {
-      const response = await fetch(`${API_BASE}/api/boss/stop`, {
-        method: 'POST',
-      })
-      const data = await response.json()
-
-      if (data.success) {
-        // 停止成功：不弹框
-        setIsDelivering(false)
-      } else {
-        // 停止失败：也要将状态设置为未投递（因为可能任务已经结束）
-        console.warn('停止失败：', data.message)
-        setIsDelivering(false)
-      }
-      refreshDeliveryStatus()
-    } catch (error) {
-      console.error('Failed to stop delivery:', error)
-      // 停止失败：也要将状态设置为未投递
-      setIsDelivering(false)
-      refreshDeliveryStatus()
-    }
-  }
+  const handleStopDelivery = () => stopDelivery()
 
   const triggerLogout = async () => {
     try {
@@ -646,7 +593,7 @@ export default function BossPage() {
       const data = await response.json()
       if (data.success) {
         setIsLoggedIn(false)
-        setIsDelivering(false)
+        void refreshDeliveryStatus()
         console.info('已退出登录，数据库Cookie已置空')
         setLogoutResult({ success: true, message: '已退出登录，Cookie已清空。' })
         setShowLogoutResultDialog(true)

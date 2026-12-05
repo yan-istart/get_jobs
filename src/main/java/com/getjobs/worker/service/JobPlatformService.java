@@ -12,6 +12,13 @@ import java.util.function.Consumer;
 public interface JobPlatformService {
 
     /**
+     * 原子占用本平台后异步投递，其他平台不受影响。
+     * @param progressCallback 进度回调
+     * @return 是否接受启动；已有任务时返回 false
+     */
+    boolean startDelivery(Consumer<JobProgressMessage> progressCallback);
+
+    /**
      * 执行投递任务
      *
      * @param progressCallback 进度回调函数，用于实时推送任务进度

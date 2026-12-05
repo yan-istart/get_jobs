@@ -11,7 +11,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -29,18 +28,26 @@ public class Job51JobService implements JobPlatformService {
     private final ObjectProvider<Job51> job51Provider;
     private final ConfigService configService;
 
-    // 任务运行状态
-    private volatile boolean isRunning = false;
-    // 停止标志
-    private volatile boolean shouldStop = false;
+    /** 本平台唯一的任务状态所有者。 */
+    private final DeliveryTask task = new DeliveryTask(PLATFORM);
 
+    /** {@inheritDoc} */
+    @Override
+    public boolean startDelivery(Consumer<JobProgressMessage> progressCallback) {
+        return task.start(this::runDelivery, progressCallback);
+    }
+
+    /** {@inheritDoc} */
     @Override
     public void executeDelivery(Consumer<JobProgressMessage> progressCallback) {
-        if (isRunning) {
-            progressCallback.accept(JobProgressMessage.warning(PLATFORM, "任务已在运行中"));
-            return;
-        }
+        task.execute(this::runDelivery, progressCallback);
+    }
 
+    /**
+     * 使用本平台会话执行投递，由任务状态机管理生命周期。
+     * @param progressCallback 任务状态机提供的进度入口
+     */
+    private void runDelivery(Consumer<JobProgressMessage> progressCallback) {
         try {
             // 浏览器可能已被手动关闭 / 崩溃，先确保可用，必要时重新拉起
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查浏览器状态..."));
@@ -59,15 +66,19 @@ public class Job51JobService implements JobPlatformService {
                 return;
             }
 
-            // 通过校验后再标记运行
-            isRunning = true;
-            shouldStop = false;
+            // 初始化期间也可以接收停止请求
+            if (shouldStop()) return;
 
             // 暂停后台登录监控，避免与投递流程并发访问同一Page
             job51Session.pauseMonitoring();
 
             // 加载配置（统一从 job51_config 专表读取）
             Job51Config config = configService.getJob51Config();
+            if (config == null || config.getKeywords() == null || config.getKeywords().isEmpty()
+                    || config.getKeywords().stream().allMatch(keyword -> keyword == null || keyword.isBlank())) {
+                progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先配置搜索关键词并保存"));
+                return;
+            }
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "配置加载成功"));
 
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "开始投递任务..."));
@@ -104,8 +115,6 @@ public class Job51JobService implements JobPlatformService {
             log.error("51job投递任务执行失败", e);
             progressCallback.accept(JobProgressMessage.error(PLATFORM, "投递失败: " + e.getMessage()));
         } finally {
-            isRunning = false;
-            shouldStop = false;
             // 恢复后台登录监控
             try {
                 job51Session.resumeMonitoring();
@@ -113,19 +122,15 @@ public class Job51JobService implements JobPlatformService {
         }
     }
 
+    /** {@inheritDoc} */
     @Override
     public void stopDelivery() {
-        if (isRunning) {
-            log.info("收到停止51job投递任务的请求");
-            shouldStop = true;
-        }
+        task.stop();
     }
 
     @Override
     public Map<String, Object> getStatus() {
-        Map<String, Object> status = new HashMap<>();
-        status.put("platform", PLATFORM);
-        status.put("isRunning", isRunning);
+        Map<String, Object> status = task.snapshot();
         status.put("isLoggedIn", job51Session.isLoggedIn());
         return status;
     }
@@ -137,14 +142,14 @@ public class Job51JobService implements JobPlatformService {
 
     @Override
     public boolean isRunning() {
-        return isRunning;
+        return task.isRunning();
     }
 
     /**
      * 检查是否应该停止
      */
     public boolean shouldStop() {
-        return shouldStop;
+        return task.shouldStop();
     }
 
     

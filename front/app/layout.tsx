@@ -1,7 +1,7 @@
 "use client";
 
-import type { Metadata } from "next";
 import "./globals.css";
+import { DeliveryStatusProvider } from "@/lib/delivery-status";
 import Sidebar from "./components/Sidebar";
 import ContentArea from "./components/ContentArea";
 import { ThemeProvider } from "next-themes";
@@ -28,12 +28,14 @@ export default function RootLayout({
           defaultTheme="light"
           enableSystem={false}
         >
-          <div className="flex min-h-screen">
-            <Sidebar />
-            <ContentArea>
-              {children}
-            </ContentArea>
-          </div>
+          <DeliveryStatusProvider>
+            <div className="flex min-h-screen">
+              <Sidebar />
+              <ContentArea>
+                {children}
+              </ContentArea>
+            </div>
+          </DeliveryStatusProvider>
         </ThemeProvider>
       </body>
     </html>

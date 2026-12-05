@@ -46,7 +46,7 @@ export default function LiepinPage() {
   const [saveResult, setSaveResult] = useState<{ success: boolean; message: string } | null>(null)
   const [isCustomCity, setIsCustomCity] = useState(false) // 是否手动输入城市
   const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const { isRunning: isDelivering, setIsRunning: setIsDelivering, refresh: refreshDeliveryStatus } = usePlatformRunning('liepin')
+  const { isRunning: isDelivering, startDelivery, stopDelivery, refresh: refreshDeliveryStatus } = usePlatformRunning('liepin')
   const [checkingLogin, setCheckingLogin] = useState(true)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const [showLogoutResultDialog, setShowLogoutResultDialog] = useState(false)
@@ -195,51 +195,9 @@ export default function LiepinPage() {
     }
   }
 
-  const handleStartDelivery = async () => {
-    try {
-      setIsDelivering(true)
-      const response = await fetch(`${API_BASE}/api/liepin/start`, {
-        method: 'POST',
-      })
-      const data = await response.json()
+  const handleStartDelivery = () => startDelivery()
 
-      if (data.success) {
-        // 启动成功：不弹框
-      } else {
-        // 启动失败：不弹框
-        console.warn('启动失败：', data.message)
-        setIsDelivering(false)
-        refreshDeliveryStatus()
-      }
-    } catch (error) {
-      console.error('Failed to start delivery:', error)
-      // 启动失败：不弹框
-      setIsDelivering(false)
-      refreshDeliveryStatus()
-    }
-  }
-
-  const handleStopDelivery = async () => {
-    try {
-      const response = await fetch(`${API_BASE}/api/liepin/stop`, {
-        method: 'POST',
-      })
-      const data = await response.json()
-
-      if (data.success) {
-        // 停止成功：不弹框
-        setIsDelivering(false)
-      } else {
-        // 停止失败：不弹框
-        console.warn('停止失败：', data.message)
-      }
-      refreshDeliveryStatus()
-    } catch (error) {
-      console.error('Failed to stop delivery:', error)
-      // 停止失败：不弹框
-      refreshDeliveryStatus()
-    }
-  }
+  const handleStopDelivery = () => stopDelivery()
 
   const triggerLogout = async () => {
     try {
@@ -247,7 +205,7 @@ export default function LiepinPage() {
       const data = await response.json()
       if (data.success) {
         setIsLoggedIn(false)
-        setIsDelivering(false)
+        void refreshDeliveryStatus()
         console.info('已退出登录，数据库Cookie已置空')
         setLogoutResult({ success: true, message: '已退出登录，Cookie已清空。' })
         setShowLogoutResultDialog(true)

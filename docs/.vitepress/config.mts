@@ -68,6 +68,7 @@ export default defineConfig({
           { text: 'GitHub 仓库', link: 'https://github.com/loks666/get_jobs' },
           { text: 'Gitee 镜像', link: 'https://gitee.com/lok666/get_jobs' },
           { text: '界面截图', link: '/guide/screenshots' },
+          { text: '平台投递与实时状态', link: '/guide/delivery' },
           { text: '社区与贡献', link: '/guide/community' },
           { text: '其他开源项目', link: '/guide/resources' },
           { text: '更新日志', link: '/guide/changelog' }

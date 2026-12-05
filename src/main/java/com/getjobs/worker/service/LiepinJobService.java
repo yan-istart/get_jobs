@@ -10,7 +10,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -32,19 +31,26 @@ public class LiepinJobService implements JobPlatformService {
     private final ConfigService configService;
     private final ObjectProvider<Liepin> liepinProvider;
 
-    // 运行状态标志
-    private volatile boolean isRunning = false;
+    /** 本平台唯一的任务状态所有者。 */
+    private final DeliveryTask task = new DeliveryTask(PLATFORM);
 
-    // 停止请求标志
-    private volatile boolean shouldStop = false;
+    /** {@inheritDoc} */
+    @Override
+    public boolean startDelivery(Consumer<JobProgressMessage> progressCallback) {
+        return task.start(this::runDelivery, progressCallback);
+    }
 
+    /** {@inheritDoc} */
     @Override
     public void executeDelivery(Consumer<JobProgressMessage> progressCallback) {
-        if (isRunning) {
-            progressCallback.accept(JobProgressMessage.warning(PLATFORM, "任务已在运行中"));
-            return;
-        }
+        task.execute(this::runDelivery, progressCallback);
+    }
 
+    /**
+     * 使用本平台会话执行投递，由任务状态机管理生命周期。
+     * @param progressCallback 任务状态机提供的进度入口
+     */
+    private void runDelivery(Consumer<JobProgressMessage> progressCallback) {
         try {
             // 独立浏览器可能已被手动关闭 / 崩溃，先确保可用，必要时重新拉起
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查猎聘浏览器状态..."));
@@ -60,14 +66,18 @@ public class LiepinJobService implements JobPlatformService {
                 return;
             }
 
-            isRunning = true;
-            shouldStop = false;
+            if (shouldStop()) return;
 
             // 暂停后台登录监控，避免并发访问同一页面
             liepinSession.pauseMonitoring();
 
             // 加载配置（统一通过 ConfigService 从专表读取）
             LiepinConfig config = configService.getLiepinConfig();
+            if (config == null || config.getKeywords() == null || config.getKeywords().isEmpty()
+                    || config.getKeywords().stream().allMatch(keyword -> keyword == null || keyword.isBlank())) {
+                progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先配置搜索关键词并保存"));
+                return;
+            }
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "配置加载成功"));
 
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "开始投递任务..."));
@@ -96,8 +106,6 @@ public class LiepinJobService implements JobPlatformService {
             log.error("猎聘投递任务执行失败", e);
             progressCallback.accept(JobProgressMessage.error(PLATFORM, "投递失败: " + e.getMessage()));
         } finally {
-            isRunning = false;
-            shouldStop = false;
             try {
                 liepinSession.resumeMonitoring();
             } catch (Exception ignored) {
@@ -105,14 +113,10 @@ public class LiepinJobService implements JobPlatformService {
         }
     }
 
+    /** {@inheritDoc} */
     @Override
     public void stopDelivery() {
-        if (!isRunning) {
-            log.warn("猎聘任务未在运行，无需停止");
-            return;
-        }
-        log.info("收到停止猎聘任务请求");
-        shouldStop = true;
+        task.stop();
     }
 
     /**
@@ -120,9 +124,7 @@ public class LiepinJobService implements JobPlatformService {
      */
     @Override
     public Map<String, Object> getStatus() {
-        Map<String, Object> status = new HashMap<>();
-        status.put("platform", PLATFORM);
-        status.put("isRunning", isRunning);
+        Map<String, Object> status = task.snapshot();
         status.put("isLoggedIn", liepinSession.isLoggedIn());
         return status;
     }
@@ -134,10 +136,10 @@ public class LiepinJobService implements JobPlatformService {
 
     @Override
     public boolean isRunning() {
-        return isRunning;
+        return task.isRunning();
     }
 
     public boolean shouldStop() {
-        return shouldStop;
+        return task.shouldStop();
     }
 }

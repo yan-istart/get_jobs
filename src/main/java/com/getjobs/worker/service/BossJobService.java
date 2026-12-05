@@ -11,7 +11,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -29,20 +28,26 @@ public class BossJobService implements JobPlatformService {
     private final ConfigService configService;
     private final ObjectProvider<Boss> bossProvider;
 
-    // 任务运行状态
-    private volatile boolean isRunning = false;
-    // 停止标志
-    private volatile boolean shouldStop = false;
-    // 本次任务的开始时间（毫秒），用于判断任务是不是卡死了
-    private volatile long runningSince = 0L;
+    /** 本平台唯一的任务状态所有者。 */
+    private final DeliveryTask task = new DeliveryTask(PLATFORM);
 
+    /** {@inheritDoc} */
+    @Override
+    public boolean startDelivery(Consumer<JobProgressMessage> progressCallback) {
+        return task.start(this::runDelivery, progressCallback);
+    }
+
+    /** {@inheritDoc} */
     @Override
     public void executeDelivery(Consumer<JobProgressMessage> progressCallback) {
-        if (isRunning) {
-            progressCallback.accept(JobProgressMessage.warning(PLATFORM, "任务已在运行中"));
-            return;
-        }
+        task.execute(this::runDelivery, progressCallback);
+    }
 
+    /**
+     * 使用本平台会话执行投递，由任务状态机管理生命周期。
+     * @param progressCallback 任务状态机提供的进度入口
+     */
+    private void runDelivery(Consumer<JobProgressMessage> progressCallback) {
         try {
             // 浏览器可能已经被关掉（手动关窗口 / Chrome 崩溃），这时各字段仍非空，
             // 但每个操作都会抛 TargetClosedError。先确保浏览器可用，必要时重新拉起。
@@ -62,16 +67,19 @@ public class BossJobService implements JobPlatformService {
                 return;
             }
 
-            // 通过校验后再标记运行
-            isRunning = true;
-            shouldStop = false;
-            runningSince = System.currentTimeMillis();
+            // 初始化期间也可以接收停止请求
+            if (shouldStop()) return;
 
             // 暂停后台登录监控，避免与投递流程并发访问同一Page
             bossSession.pauseMonitoring();
 
             // 加载配置（统一从 boss_config 专表读取）
             BossConfig config = configService.getBossConfig();
+            if (config == null || config.getKeywords() == null || config.getKeywords().isEmpty()
+                    || config.getKeywords().stream().allMatch(keyword -> keyword == null || keyword.isBlank())) {
+                progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先配置搜索关键词并保存"));
+                return;
+            }
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "配置加载成功"));
 
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "开始投递任务..."));
@@ -103,9 +111,6 @@ public class BossJobService implements JobPlatformService {
             log.error("Boss投递任务执行失败", e);
             progressCallback.accept(JobProgressMessage.error(PLATFORM, "投递失败: " + e.getMessage()));
         } finally {
-            isRunning = false;
-            shouldStop = false;
-            runningSince = 0L;
             // 恢复后台登录监控
             try {
                 bossSession.resumeMonitoring();
@@ -113,53 +118,23 @@ public class BossJobService implements JobPlatformService {
         }
     }
 
-    @Override
-    public void stopDelivery() {
-        if (!isRunning) {
-            return;
-        }
-        log.info("收到停止Boss投递任务的请求");
-        shouldStop = true;
-
-        // shouldStop 只在投递流程的检查点生效；如果任务卡在某个 Playwright 调用里，
-        // 它永远看不到这个标志，isRunning 就会一直是 true，把"开始投递"永久堵死。
-        // 这里给它一段时间自行退出，超时就强制把状态复位，至少让界面能重新发起任务。
-        new Thread(() -> {
-            long deadline = System.currentTimeMillis() + FORCE_RESET_GRACE_MS;
-            while (isRunning && System.currentTimeMillis() < deadline) {
-                try {
-                    Thread.sleep(500);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
-            if (isRunning) {
-                log.warn("Boss投递任务在 {} 秒内未响应停止指令，强制复位运行状态（后台可能仍有残留操作）",
-                        FORCE_RESET_GRACE_MS / 1000);
-                isRunning = false;
-                runningSince = 0L;
-                try {
-                    bossSession.resumeMonitoring();
-                } catch (Exception ignored) {}
-            }
-        }, "boss-stop-watchdog").start();
+    /**
+     * 查询本次任务已运行的毫秒数。
+     * @return 运行耗时，未启动时为零
+     */
+    public long runningForMillis() {
+        return ((Number) task.snapshot().get("runningForMillis")).longValue();
     }
 
-    /** 停止指令发出后，等待任务自行退出的宽限时间 */
-    private static final long FORCE_RESET_GRACE_MS = 15_000L;
-
-    /** 任务已经跑了多久（毫秒）；没在跑返回 0 */
-    public long runningForMillis() {
-        long since = runningSince;
-        return since == 0L ? 0L : System.currentTimeMillis() - since;
+    /** {@inheritDoc} */
+    @Override
+    public void stopDelivery() {
+        task.stop();
     }
 
     @Override
     public Map<String, Object> getStatus() {
-        Map<String, Object> status = new HashMap<>();
-        status.put("platform", PLATFORM);
-        status.put("isRunning", isRunning);
+        Map<String, Object> status = task.snapshot();
         status.put("isLoggedIn", bossSession.isLoggedIn());
         return status;
     }
@@ -171,7 +146,7 @@ public class BossJobService implements JobPlatformService {
 
     @Override
     public boolean isRunning() {
-        return isRunning;
+        return task.isRunning();
     }
 
     /**
@@ -179,7 +154,7 @@ public class BossJobService implements JobPlatformService {
      * 供Boss.java调用
      */
     public boolean shouldStop() {
-        return shouldStop;
+        return task.shouldStop();
     }
 
     

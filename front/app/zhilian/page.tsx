@@ -26,7 +26,7 @@ interface ZhilianOptions { city: Option[] }
 
 export default function ZhilianPage() {
   const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const { isRunning: isDelivering, setIsRunning: setIsDelivering, refresh: refreshDeliveryStatus } = usePlatformRunning('zhilian')
+  const { isRunning: isDelivering, startDelivery, stopDelivery, refresh: refreshDeliveryStatus } = usePlatformRunning('zhilian')
   const [checkingLogin, setCheckingLogin] = useState(true)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
@@ -155,31 +155,9 @@ export default function ZhilianPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const handleStartDelivery = async () => {
-    try {
-      setIsDelivering(true)
-      const response = await fetch(`${API_BASE}/api/zhilian/start`, { method: 'POST' })
-      const data = await response.json()
-      if (!data.success) {
-        setIsDelivering(false)
-        refreshDeliveryStatus()
-      }
-    } catch (error) {
-      setIsDelivering(false)
-      refreshDeliveryStatus()
-    }
-  }
+  const handleStartDelivery = () => startDelivery()
 
-  const handleStopDelivery = async () => {
-    try {
-      const response = await fetch(`${API_BASE}/api/zhilian/stop`, { method: 'POST' })
-      const data = await response.json()
-      if (data.success) setIsDelivering(false)
-      refreshDeliveryStatus()
-    } catch (error) {
-      refreshDeliveryStatus()
-    }
-  }
+  const handleStopDelivery = () => stopDelivery()
 
   const triggerLogout = async () => {
     try {

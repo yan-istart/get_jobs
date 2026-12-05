@@ -14,7 +14,6 @@ import org.springframework.web.bind.annotation.*;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /**
@@ -281,15 +280,16 @@ public class ZhilianController {
                 response.put("success", false);
                 response.put("message", "智联招聘任务已在运行中，请等待当前任务完成");
                 response.put("status", "running");
-                return ResponseEntity.badRequest().body(response);
+                return ResponseEntity.status(409).body(response);
             }
 
             // 异步启动新任务
-            CompletableFuture.runAsync(() -> {
-                zhilianJobService.executeDelivery(progressMessage -> {
-                    log.info("[{}] {}", progressMessage.getPlatform(), progressMessage.getMessage());
-                });
+            boolean accepted = zhilianJobService.startDelivery(progressMessage -> {
+                log.info("[{}] {}", progressMessage.getPlatform(), progressMessage.getMessage());
             });
+            if (!accepted) {
+                return ResponseEntity.status(409).body(Map.of("success", false, "status", "running", "message", "本平台任务已在运行中"));
+            }
 
             response.put("success", true);
             response.put("message", "智联招聘任务启动成功");

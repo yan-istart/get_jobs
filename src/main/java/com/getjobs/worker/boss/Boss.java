@@ -6,6 +6,8 @@ import com.getjobs.application.service.BossResumeImageService;
 import com.getjobs.application.service.BossService;
 import com.getjobs.worker.utils.Job;
 import com.getjobs.worker.utils.JobUtils;
+import com.getjobs.worker.utils.KeywordRoundRobin;
+import com.getjobs.worker.utils.SearchPageTabs;
 import com.getjobs.worker.utils.PlaywrightUtil;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;
@@ -64,6 +66,18 @@ public class Boss {
 
     private final List<Job> resultList = new ArrayList<>();
 
+    /** 滚动列表每轮最多处理 15 个岗位，避免一次处理整个关键词。 */
+    static final int KEYWORD_BATCH_SIZE = 15;
+    /** 每个城市与关键词最多处理 20 批，限制单次任务的滚动量。 */
+    private static final int MAX_KEYWORD_BATCHES = 20;
+
+    /**
+     * 标识一个独立的搜索序列。
+     * @param cityCode 城市编码
+     * @param keyword 搜索关键词
+     */
+    private record SearchQuery(String cityCode, String keyword) {}
+
     /** Boss 首页，UI 搜索的入口 */
     private static final String BOSS_HOME_URL = "https://www.zhipin.com";
     /**
@@ -106,21 +120,49 @@ public class Boss {
     }
 
     /**
-     * 执行投递
+     * 按城市和关键词轮询，每个搜索序列每轮只处理一批岗位。
+     * @return 本次成功投递数量
      */
     public int execute() {
-        for (String cityCode : config.getCityCode()) {
-            if (shouldStopCallback != null && Boolean.TRUE.equals(shouldStopCallback.get())) {
-                progressCallback.accept("用户取消投递", 0, 0);
-                break;
-            }
-            postJobByCity(cityCode);
-            if (shouldStopCallback != null && Boolean.TRUE.equals(shouldStopCallback.get())) {
-                progressCallback.accept("用户取消投递", 0, 0);
-                break;
-            }
+        List<String> keywords = KeywordRoundRobin.keywords(config.getKeywords());
+        List<String> cities = config.getCityCode() == null ? List.of()
+                : new ArrayList<>(new LinkedHashSet<>(config.getCityCode()));
+        if (keywords.isEmpty() || cities.isEmpty()) return resultList.size();
+        Map<String, Deque<SearchQuery>> pending = new LinkedHashMap<>();
+        Map<SearchQuery, Integer> nextBatches = new HashMap<>();
+        for (String keyword : keywords) {
+            Deque<SearchQuery> searches = new ArrayDeque<>();
+            for (String city : cities) searches.addLast(new SearchQuery(city, keyword));
+            pending.put(keyword, searches);
+        }
+        Page original = page;
+        try (SearchPageTabs<SearchQuery> tabs = new SearchPageTabs<>(original)) {
+            KeywordRoundRobin.run(keywords, Math.multiplyExact(MAX_KEYWORD_BATCHES, cities.size()),
+                    this::shouldStop, (keyword, turn) -> {
+                        Deque<SearchQuery> searches = pending.get(keyword);
+                        SearchQuery query = searches.removeFirst();
+                        int batch = nextBatches.getOrDefault(query, 1);
+                        page = tabs.get(query);
+                        page.bringToFront();
+                        if (deliverKeywordPage(query.cityCode(), query.keyword(), batch)
+                                && batch < MAX_KEYWORD_BATCHES) {
+                            nextBatches.put(query, batch + 1);
+                            searches.addLast(query);
+                        }
+                        return !searches.isEmpty();
+                    });
+        } finally {
+            page = original;
         }
         return resultList.size();
+    }
+
+    /**
+     * 查询停止请求，供调度与滚动加载共同使用。
+     * @return 是否应结束投递
+     */
+    private boolean shouldStop() {
+        return shouldStopCallback != null && Boolean.TRUE.equals(shouldStopCallback.get());
     }
 
     /**
@@ -224,263 +266,231 @@ public class Boss {
         return result;
     }
 
-    private void postJobByCity(String cityCode) {
-        String searchUrl = getSearchUrl(cityCode);
-        for (String keyword : config.getKeywords()) {
-            // 检查是否需要停止
-            if (shouldStopCallback.get()) {
-                progressCallback.accept("用户取消投递", 0, 0);
-                return;
+    /**
+     * 保留搜索页与列表位置，每轮只处理本关键词的一批岗位。
+     * @param cityCode 城市编码
+     * @param keyword 搜索关键词
+     * @param batch 从 1 开始的批次
+     * @return 是否可在下一轮继续加载岗位
+     */
+    boolean deliverKeywordPage(String cityCode, String keyword, int batch) {
+        if (shouldStop()) return false;
+        try {
+            if (batch == 1) {
+                String searchUrl = getSearchUrl(cityCode);
+                String encoded = URLEncoder.encode(keyword, StandardCharsets.UTF_8);
+                openJobListWithRetry(keyword, searchUrl + (searchUrl.contains("?") ? "&" : "?")
+                        + "query=" + encoded, cityCode);
             }
+            int from = (batch - 1) * KEYWORD_BATCH_SIZE;
+            int target = batch * KEYWORD_BATCH_SIZE;
+            int loaded = loadCardsForBatch(target);
+            if (shouldStop()) return false;
+            if (loaded <= from) {
+                progressCallback.accept("关键词【" + keyword + "】没有更多岗位，退出轮询", null, null);
+                return false;
+            }
+            int end = Math.min(loaded, target);
+            progressCallback.accept(String.format("轮询投递【%s】第 %d 批（本批最多 %d 个岗位，城市 %s）",
+                    keyword, batch, KEYWORD_BATCH_SIZE, cityCode), 0, end - from);
+            int delivered = deliverCurrentBatch(keyword, from, end);
+            log.info("【{}】第 {} 批处理完成，本批成功 {} 个岗位", keyword, batch, delivered);
+            return !shouldStop() && loaded >= target;
+        } catch (Exception e) {
+            log.error("【{}】第 {} 批失败，继续其他关键词", keyword, batch, e);
+            if (progressCallback != null) {
+                progressCallback.accept("关键词【" + keyword + "】搜索失败，继续其他关键词", null, null);
+            }
+            return false;
+        }
+    }
 
-            int postCount = 0;
-            // 使用 URLEncoder 对关键词进行编码
-            String encodedKeyword = URLEncoder.encode(keyword, StandardCharsets.UTF_8);
-
-            String url = searchUrl + (searchUrl.contains("?") ? "&" : "?") + "query=" + encodedKeyword;
-            // 单个关键词失败不该让整个投递任务中止，下面整段都包在 try 里
+    /**
+     * 仅加载当前批次需要的卡片，连续无新增时结束，不预先加载整个关键词。
+     * @param target 需要的卡片总数，包含之前批次
+     * @return 实际已加载卡片数量
+     */
+    private int loadCardsForBatch(int target) {
+        int count = countJobCards();
+        int unchanged = 0;
+        for (int attempt = 0; count < target && attempt < 30 && !shouldStop(); attempt++) {
+            int previousCount = count;
             try {
-            // 进列表页 + 等列表渲染，整段带重试
-            openJobListWithRetry(keyword, url, cityCode);
+                page.evaluate("() => window.scrollBy(0, Math.floor(window.innerHeight * 1.5))");
+                page.waitForCondition(() -> countJobCards() > previousCount,
+                        new Page.WaitForConditionOptions().setTimeout(1500));
+            } catch (com.microsoft.playwright.TimeoutError e) {
+                // 列表不再增长也会超时，连续多次无变化才认定已到末尾。
+            } catch (RuntimeException e) {
+                if (!isStaleObjectError(e)) throw e;
+            }
+            count = countJobCards();
+            unchanged = count > previousCount ? 0 : unchanged + 1;
+            if (unchanged >= 4) break;
+        }
+        return count;
+    }
 
-            // 1. 基于 footer 出现滚动到底，确保加载全部岗位
-            int lastCount = -1;
-            int stableTries = 0;
-            int staleHits = 0;
-            // 上限 300 轮：原来写的是 5000，而且 stableTries 只触发强制触底、从不退出循环，
-            // 一旦 footer 选择器匹配不到就会空转几千轮，每轮一次 evaluate + count，
-            // 能把 playwright 线程占死几十分钟 —— 整个应用跟着卡住、投递任务也永远结束不了。
-            boolean loadedAll = false;
-            for (int i = 0; i < 300; i++) {
-                // 停止检查：滚动加载过程中也要及时响应
-                if (shouldStopCallback != null && Boolean.TRUE.equals(shouldStopCallback.get())) {
-                    progressCallback.accept("用户取消投递", 0, 0);
-                    return;
-                }
-                // 滚动加载期间 Boss 会频繁增删 frame，Playwright 派发这些事件时可能
-                // 引用到已销毁的 frame（Object doesn't exist: frame@...），异常会顺着
-                // 当时在飞的那个调用抛出来。这类异常和调用本身无关，跳过这一轮继续滚就行。
-                try {
-                    // footer 可见不能立刻就当作"加载完了"：窗口最大化时首屏很短，
-                    // 第一轮 footer 就是可见的，会导致只拿到首屏 15 个岗位就退出
-                    // （实测同样的搜索条件，正常滚完是 300 个）。
-                    // 必须先滚一段、并且连着几轮没有新增岗位，footer 才算数。
-                    boolean footerVisible = false;
-                    Locator footer = page.locator("div#footer, #footer");
-                    if (footer.count() > 0 && footer.first().isVisible()) {
-                        footerVisible = true;
-                    }
-                    if (footerVisible && stableTries >= 2) {
-                        log.info("【{}】已滚动到底部且连续 {} 轮无新增，判定加载完毕", keyword, stableTries);
-                        loadedAll = true;
-                        break;
-                    }
-                    // 按视口高度的90%渐进滚动，触发懒加载
-                    page.evaluate("() => window.scrollBy(0, Math.floor(window.innerHeight * 1.5))");
+    /**
+     * 沿用原有过滤与投递流程，只遍历当前批次的卡片区间。
+     * @param keyword 当前关键词
+     * @param from 起始卡片下标，包含
+     * @param end 结束卡片下标，不包含
+     * @return 本批成功投递数量
+     */
+    private int deliverCurrentBatch(String keyword, int from, int end) {
+        int postCount = 0;
+        // 3. 逐个遍历所有岗位
+        Locator cards = page.locator("//ul[contains(@class, 'rec-job-list')]//li[contains(@class, 'job-card-box')]");
+        int count = Math.min(cards.count(), end);
+        for (int i = from; i < count; i++) {
+            // 检查是否需要停止
+            if (shouldStopCallback != null && Boolean.TRUE.equals(shouldStopCallback.get())) {
+                progressCallback.accept("用户取消投递", i, count);
+                return postCount;
+            }
 
-                    // 获取卡片数量变化，判断是否需要强制触底
-                    Locator cardsProbe = page.locator("//ul[contains(@class, 'rec-job-list')]//li[contains(@class, 'job-card-box')]");
-                    int currentCount = cardsProbe.count();
-                    if (currentCount == lastCount) {
-                        stableTries++;
-                    } else {
-                        stableTries = 0;
-                    }
-                    lastCount = currentCount;
-
-                    if (stableTries >= 3) { // 连续多次无新增，则强制触底一次
-                        page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)");
-                        // 触底不再等待，继续检测 footer 出现
-                    }
-                    // 强制触底之后仍然连着好几轮没有新岗位，就认定加载完了。
-                    // 不能只靠 footer —— Boss 有些版式根本没有 #footer，只等它就是死循环。
-                    if (stableTries >= 8) {
-                        log.info("【{}】连续 {} 轮没有新增岗位，判定已加载完毕", keyword, stableTries);
-                        loadedAll = true;
-                        break;
-                    }
-                } catch (Exception e) {
-                    if (!isStaleObjectError(e)) {
-                        throw e;
-                    }
-                    staleHits++;
-                    if (staleHits > 20) {
-                        log.warn("【{}】滚动期间反复出现失效对象异常({}次)，停止继续加载", keyword, staleHits);
-                        break;
-                    }
+            // 重新获取卡片，避免元素过期
+            cards = page.locator("//ul[contains(@class, 'rec-job-list')]//li[contains(@class, 'job-card-box')]");
+            // 在点击卡片时同步等待岗位详情接口返回，随后解析并入库
+            Response detailResp = null;
+            try {
+                if (i == 0 && count > 1) {
+                    // 第一个卡片默认展开不会触发请求：先切到第二个，再切回第一个，并在返回第一个时监听响应
+                    final Locator secondCard = cards.nth(1);
+                    secondCard.click();
                     PlaywrightUtil.sleep(1);
+                    final Locator firstCard = cards.nth(0);
+                    detailResp = page.waitForResponse(r -> {
+                        try {
+                            return r.url() != null && r.url().contains("/wapi/zpgeek/job/detail.json")
+                                    && "GET".equalsIgnoreCase(r.request().method());
+                        } catch (Throwable ignore) { return false; }
+                    }, firstCard::click);
+                } else {
+                    final Locator cardToClick = cards.nth(i);
+                    detailResp = page.waitForResponse(r -> {
+                        try {
+                            return r.url() != null && r.url().contains("/wapi/zpgeek/job/detail.json")
+                                    && "GET".equalsIgnoreCase(r.request().method());
+                        } catch (Throwable ignore) { return false; }
+                    }, cardToClick::click);
                 }
+            } catch (Throwable ignore) {
             }
-            if (!loadedAll) {
-                log.warn("【{}】滚动到达 300 轮上限仍未确认加载完毕，按当前已加载的岗位继续", keyword);
-            }
-            // 统计最终岗位数量
-            int loadedCount = countJobCards();
-            log.info("【{}】岗位已全部加载，总数:{}", keyword, loadedCount);
-            progressCallback.accept("岗位加载完成：" + keyword, 0, loadedCount);
-
-            // 2. 回到页面顶部
-            page.evaluate("window.scrollTo(0, 0);");
             PlaywrightUtil.sleep(1);
 
-            // 3. 逐个遍历所有岗位
-            Locator cards = page.locator("//ul[contains(@class, 'rec-job-list')]//li[contains(@class, 'job-card-box')]");
-            int count = cards.count();
-            for (int i = 0; i < count; i++) {
-                // 检查是否需要停止
-                if (shouldStopCallback != null && Boolean.TRUE.equals(shouldStopCallback.get())) {
-                    progressCallback.accept("用户取消投递", i, count);
-                    return;
-                }
+            // 统一从请求返回的 JSON 中获取数据并做过滤
+            String jobName = null;
+            String jobSalary = null;
+            java.util.List<String> tags = new java.util.ArrayList<>();
+            String jobDesc = null;
+            String bossName = null;
+            String bossActive = null;
+            String bossCompany = null;
+            String bossJobTitle = null;
 
-                // 重新获取卡片，避免元素过期
-                cards = page.locator("//ul[contains(@class, 'rec-job-list')]//li[contains(@class, 'job-card-box')]");
-                // 在点击卡片时同步等待岗位详情接口返回，随后解析并入库
-                Response detailResp = null;
+            if (detailResp != null) {
                 try {
-                    if (i == 0 && count > 1) {
-                        // 第一个卡片默认展开不会触发请求：先切到第二个，再切回第一个，并在返回第一个时监听响应
-                        final Locator secondCard = cards.nth(1);
-                        secondCard.click();
-                        PlaywrightUtil.sleep(1);
-                        final Locator firstCard = cards.nth(0);
-                        detailResp = page.waitForResponse(r -> {
-                            try {
-                                return r.url() != null && r.url().contains("/wapi/zpgeek/job/detail.json")
-                                        && "GET".equalsIgnoreCase(r.request().method());
-                            } catch (Throwable ignore) { return false; }
-                        }, firstCard::click);
-                    } else {
-                        final Locator cardToClick = cards.nth(i);
-                        detailResp = page.waitForResponse(r -> {
-                            try {
-                                return r.url() != null && r.url().contains("/wapi/zpgeek/job/detail.json")
-                                        && "GET".equalsIgnoreCase(r.request().method());
-                            } catch (Throwable ignore) { return false; }
-                        }, cardToClick::click);
+                    String body = detailResp.text();
+                    // 保存原始 JSON 便于调试
+                    appendRawJson(body);
+                    // 解析并入库（仅在点击卡片触发时执行）
+                    processJobDetailJsonAndInsert(body);
+
+                    // 从 JSON 构建用于投递与过滤的字段
+                    org.json.JSONObject root = new org.json.JSONObject(body);
+                    org.json.JSONObject zpData = root.optJSONObject("zpData");
+                    org.json.JSONObject jobInfo = zpData != null ? zpData.optJSONObject("jobInfo") : null;
+                    org.json.JSONObject brand = zpData != null ? zpData.optJSONObject("brandComInfo") : null;
+                    org.json.JSONObject boss = zpData != null ? zpData.optJSONObject("bossInfo") : null;
+
+                    if (jobInfo != null) {
+                        jobName = jobInfo.optString("jobName", "");
+                        jobSalary = jobInfo.optString("salaryDesc", "");
+                        String city = jobInfo.optString("locationName", "");
+                        String exp = jobInfo.optString("experienceName", "");
+                        String deg = jobInfo.optString("degreeName", "");
+                        if (!city.isEmpty()) tags.add(city);
+                        if (!exp.isEmpty()) tags.add(exp);
+                        if (!deg.isEmpty()) tags.add(deg);
+                        jobDesc = jobInfo.optString("postDescription", "");
                     }
-                } catch (Throwable ignore) {
-                }
-                PlaywrightUtil.sleep(1);
 
-                // 统一从请求返回的 JSON 中获取数据并做过滤
-                String jobName = null;
-                String jobSalary = null;
-                java.util.List<String> tags = new java.util.ArrayList<>();
-                String jobDesc = null;
-                String bossName = null;
-                String bossActive = null;
-                String bossCompany = null;
-                String bossJobTitle = null;
-
-                if (detailResp != null) {
-                    try {
-                        String body = detailResp.text();
-                        // 保存原始 JSON 便于调试
-                        appendRawJson(body);
-                        // 解析并入库（仅在点击卡片触发时执行）
-                        processJobDetailJsonAndInsert(body);
-
-                        // 从 JSON 构建用于投递与过滤的字段
-                        org.json.JSONObject root = new org.json.JSONObject(body);
-                        org.json.JSONObject zpData = root.optJSONObject("zpData");
-                        org.json.JSONObject jobInfo = zpData != null ? zpData.optJSONObject("jobInfo") : null;
-                        org.json.JSONObject brand = zpData != null ? zpData.optJSONObject("brandComInfo") : null;
-                        org.json.JSONObject boss = zpData != null ? zpData.optJSONObject("bossInfo") : null;
-
-                        if (jobInfo != null) {
-                            jobName = jobInfo.optString("jobName", "");
-                            jobSalary = jobInfo.optString("salaryDesc", "");
-                            String city = jobInfo.optString("locationName", "");
-                            String exp = jobInfo.optString("experienceName", "");
-                            String deg = jobInfo.optString("degreeName", "");
-                            if (!city.isEmpty()) tags.add(city);
-                            if (!exp.isEmpty()) tags.add(exp);
-                            if (!deg.isEmpty()) tags.add(deg);
-                            jobDesc = jobInfo.optString("postDescription", "");
-                        }
-
-                        if (boss != null) {
-                            bossName = boss.optString("name", "");
-                            bossActive = boss.optString("activeTimeDesc", "");
-                            bossJobTitle = boss.optString("title", "");
-                        }
-
-                        if (brand != null) {
-                            bossCompany = brand.optString("brandName", "");
-                        }
-                    } catch (Throwable e) {
-                        log.debug("点击卡片后解析岗位详情用于过滤失败：{}", e.getMessage());
+                    if (boss != null) {
+                        bossName = boss.optString("name", "");
+                        bossActive = boss.optString("activeTimeDesc", "");
+                        bossJobTitle = boss.optString("title", "");
                     }
-                }
 
-                // 过滤（全部基于 JSON 字段），并输出过滤原因
-                if (jobName != null && blackJobs != null && blackJobs.stream().anyMatch(jobName::contains)) {
-                    String term = findMatchedTerm(blackJobs, jobName);
-                    log.info("被过滤：职位黑名单命中 | 公司：{} | 岗位：{} | 关键词：{}", bossCompany != null ? bossCompany : "", jobName, term != null ? term : "");
-                    continue;
-                }
-                // HR活跃状态过滤：当开启过滤开关且活跃描述包含“年”时，视为不活跃
-                boolean hrInactiveByYear = bossActive != null && bossActive.contains("年");
-                if (Boolean.TRUE.equals(config.getFilterDeadHR()) && hrInactiveByYear) {
-                    log.info("被过滤：HR活跃状态包含‘年’ | 公司：{} | 岗位：{} | 活跃：{}", bossCompany != null ? bossCompany : "", jobName != null ? jobName : "", bossActive);
-                    continue;
-                }
-                if (bossCompany != null && blackCompanies != null && blackCompanies.stream().anyMatch(bossCompany::contains)) {
-                    String term = findMatchedTerm(blackCompanies, bossCompany);
-                    log.info("被过滤：公司黑名单命中 | 公司：{} | 岗位：{} | 关键词：{}", bossCompany, jobName != null ? jobName : "", term != null ? term : "");
-                    continue;
-                }
-                if (bossJobTitle != null && blackRecruiters != null && blackRecruiters.stream().anyMatch(bossJobTitle::contains)) {
-                    String term = findMatchedTerm(blackRecruiters, bossJobTitle);
-                    log.info("被过滤：招聘者黑名单命中 | 公司：{} | 岗位：{} | 招聘者：{} | 关键词：{}", bossCompany != null ? bossCompany : "", jobName != null ? jobName : "", bossJobTitle, term != null ? term : "");
-                    continue;
-                }
-
-                // 创建Job对象（全部基于 JSON 字段）
-                Job job = new Job();
-                job.setJobName(jobName != null ? jobName : "");
-                job.setSalary(jobSalary != null ? jobSalary : "");
-                job.setJobArea(String.join(", ", tags));
-                job.setCompanyName(bossCompany != null ? bossCompany : "");
-                job.setRecruiter(bossName != null ? bossName : "");
-                job.setJobInfo(jobDesc != null ? jobDesc : "");
-
-                // 输出
-                progressCallback.accept("正在投递：" + jobName, i + 1, count);
-                if (resumeSubmission(keyword, job)) {
-                    postCount++;
-                }
-
-                // 为避免点击下面的卡片触发页面刷新：在点击5个卡片之后，每次点击后适度下滑
-                try {
-                    if (i >= 5) {
-                        page.evaluate("window.scrollBy(0, 140);");
-                        PlaywrightUtil.sleep(1);
+                    if (brand != null) {
+                        bossCompany = brand.optString("brandName", "");
                     }
-                } catch (Throwable ignore) {}
-
-                // 按 wait_time 降速，别把风控刷出来
-                pauseBetweenJobs();
-
-                // 停顿期间可能已经被弹到安全验证页，发现了就停下来等人工过验证，
-                // 而不是继续闷头点下去（继续点只会让后面的关键词全部失败）
-                if (isSecurityVerifyUrl(safeUrl())) {
-                    log.warn("【{}】遍历过程中被跳转到安全验证页：{}", keyword, safeUrl());
-                    if (progressCallback != null) {
-                        progressCallback.accept("触发Boss安全校验，请在浏览器中手动完成验证", i + 1, count);
-                    }
-                    waitForSliderVerify(page);
+                } catch (Throwable e) {
+                    log.debug("点击卡片后解析岗位详情用于过滤失败：{}", e.getMessage());
                 }
             }
-            log.info("【{}】岗位已投递完毕！已投递岗位数量:{}", keyword, postCount);
-            } catch (Exception e) {
-                log.error("【{}】处理失败，跳过该关键词继续下一个：{}", keyword, e.getMessage(), e);
-                if (progressCallback != null) {
-                    progressCallback.accept("关键词[" + keyword + "]失败已跳过：" + e.getMessage(), 0, 0);
+
+            // 过滤（全部基于 JSON 字段），并输出过滤原因
+            if (jobName != null && blackJobs != null && blackJobs.stream().anyMatch(jobName::contains)) {
+                String term = findMatchedTerm(blackJobs, jobName);
+                log.info("被过滤：职位黑名单命中 | 公司：{} | 岗位：{} | 关键词：{}", bossCompany != null ? bossCompany : "", jobName, term != null ? term : "");
+                continue;
+            }
+            // HR活跃状态过滤：当开启过滤开关且活跃描述包含“年”时，视为不活跃
+            boolean hrInactiveByYear = bossActive != null && bossActive.contains("年");
+            if (Boolean.TRUE.equals(config.getFilterDeadHR()) && hrInactiveByYear) {
+                log.info("被过滤：HR活跃状态包含‘年’ | 公司：{} | 岗位：{} | 活跃：{}", bossCompany != null ? bossCompany : "", jobName != null ? jobName : "", bossActive);
+                continue;
+            }
+            if (bossCompany != null && blackCompanies != null && blackCompanies.stream().anyMatch(bossCompany::contains)) {
+                String term = findMatchedTerm(blackCompanies, bossCompany);
+                log.info("被过滤：公司黑名单命中 | 公司：{} | 岗位：{} | 关键词：{}", bossCompany, jobName != null ? jobName : "", term != null ? term : "");
+                continue;
+            }
+            if (bossJobTitle != null && blackRecruiters != null && blackRecruiters.stream().anyMatch(bossJobTitle::contains)) {
+                String term = findMatchedTerm(blackRecruiters, bossJobTitle);
+                log.info("被过滤：招聘者黑名单命中 | 公司：{} | 岗位：{} | 招聘者：{} | 关键词：{}", bossCompany != null ? bossCompany : "", jobName != null ? jobName : "", bossJobTitle, term != null ? term : "");
+                continue;
+            }
+
+            // 创建Job对象（全部基于 JSON 字段）
+            Job job = new Job();
+            job.setJobName(jobName != null ? jobName : "");
+            job.setSalary(jobSalary != null ? jobSalary : "");
+            job.setJobArea(String.join(", ", tags));
+            job.setCompanyName(bossCompany != null ? bossCompany : "");
+            job.setRecruiter(bossName != null ? bossName : "");
+            job.setJobInfo(jobDesc != null ? jobDesc : "");
+
+            // 输出
+            progressCallback.accept("关键词【" + keyword + "】正在投递：" + jobName, i - from + 1, count - from);
+            if (resumeSubmission(keyword, job)) {
+                postCount++;
+            }
+
+            // 为避免点击下面的卡片触发页面刷新：在点击5个卡片之后，每次点击后适度下滑
+            try {
+                if (i >= 5) {
+                    page.evaluate("window.scrollBy(0, 140);");
+                    PlaywrightUtil.sleep(1);
                 }
+            } catch (Throwable ignore) {}
+
+            // 按 wait_time 降速，别把风控刷出来
+            pauseBetweenJobs();
+
+            // 停顿期间可能已经被弹到安全验证页，发现了就停下来等人工过验证，
+            // 而不是继续闷头点下去（继续点只会让后面的关键词全部失败）
+            if (isSecurityVerifyUrl(safeUrl())) {
+                log.warn("【{}】遍历过程中被跳转到安全验证页：{}", keyword, safeUrl());
+                if (progressCallback != null) {
+                    progressCallback.accept("触发Boss安全校验，请在浏览器中手动完成验证", i + 1, count);
+                }
+                waitForSliderVerify(page);
             }
         }
+        return postCount;
     }
 
     /**

@@ -19,7 +19,6 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -76,7 +75,9 @@ public class BossController {
             ));
         }
 
-        CompletableFuture.runAsync(() -> bossJobService.executeDelivery(this::sendBossProgress));
+        if (!bossJobService.startDelivery(this::sendBossProgress)) {
+            return ResponseEntity.status(409).body(Map.of("status", "already_running", "message", "Boss任务已在运行中"));
+        }
 
         return ResponseEntity.ok(Map.of(
                 "status", "started",
@@ -103,12 +104,15 @@ public class BossController {
                         seconds / 60, seconds % 60));
                 response.put("status", "running");
                 response.put("runningSeconds", seconds);
-                return ResponseEntity.badRequest().body(response);
+                return ResponseEntity.status(409).body(response);
             }
-            CompletableFuture.runAsync(() -> bossJobService.executeDelivery(pm -> {
+            boolean accepted = bossJobService.startDelivery(pm -> {
                 sendBossProgress(pm);
                 log.info("[{}] {}", pm.getPlatform(), pm.getMessage());
-            }));
+            });
+            if (!accepted) {
+                return ResponseEntity.status(409).body(Map.of("success", false, "status", "running", "message", "本平台任务已在运行中"));
+            }
             response.put("success", true);
             response.put("message", "Boss任务启动成功");
             response.put("status", "started");

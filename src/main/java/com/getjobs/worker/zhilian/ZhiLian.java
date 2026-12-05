@@ -4,6 +4,8 @@ import com.getjobs.application.entity.ZhilianJobDataEntity;
 import com.getjobs.application.service.ZhilianService;
 import com.getjobs.worker.utils.Job;
 import com.getjobs.worker.utils.JobUtils;
+import com.getjobs.worker.utils.KeywordRoundRobin;
+import com.getjobs.worker.utils.SearchPageTabs;
 import com.getjobs.worker.utils.PlaywrightUtil;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -42,7 +44,8 @@ public class ZhiLian {
 
     private final List<Job> resultList = new ArrayList<>();
     private boolean isLimit = false;
-    private int maxPage = 500;
+    /** 每个关键词最多 50 页，按轮次轮询。 */
+    private static final int MAX_PAGES = 50;
 
     private static final String HOME_URL = "https://www.zhaopin.com/sou/";
 
@@ -89,15 +92,16 @@ public class ZhiLian {
         long startTime = System.currentTimeMillis();
 
         try {
-            // 遍历所有关键词进行投递
-            for (String keyword : config.getKeywords()) {
-                if (shouldStop() || isLimit) {
-                    sendProgress("用户取消投递或已达上限", null, null);
-                    break;
-                }
-
-                String baseUrl = buildBaseUrl(1);
-                deliverByKeyword(keyword, baseUrl);
+            Page original = page;
+            try (SearchPageTabs<String> tabs = new SearchPageTabs<>(original)) {
+                KeywordRoundRobin.run(KeywordRoundRobin.keywords(config.getKeywords()), MAX_PAGES,
+                        () -> shouldStop() || isLimit, (keyword, pageNum) -> {
+                            page = tabs.get(keyword);
+                            page.bringToFront();
+                            return deliverKeywordPage(keyword, pageNum);
+                        });
+            } finally {
+                page = original;
             }
 
             long duration = System.currentTimeMillis() - startTime;
@@ -115,103 +119,71 @@ public class ZhiLian {
 
         } catch (Exception e) {
             log.error("智联招聘投递过程出现异常", e);
-            sendProgress("投递出现异常: " + e.getMessage(), null, null);
+            throw new IllegalStateException("投递出现异常: " + e.getMessage(), e);
         }
 
         return resultList.size();
     }
 
     /**
-     * 按关键词投递
+     * 在关键词自己的搜索页处理一页，后续轮次才点击下一页。
+     * @param keyword 搜索关键词
+     * @param pageNum 本关键词的轮询页码
+     * @return 是否还有下一页
      */
-    private void deliverByKeyword(String keyword, String baseUrl) {
-        if (isLimit) {
-            return;
-        }
+    boolean deliverKeywordPage(String keyword, int pageNum) {
+        if (shouldStop() || isLimit) return false;
 
         try {
-            log.info("开始投递关键词: {}", keyword);
-            sendProgress("正在搜索关键词: " + keyword, null, null);
+            if (pageNum == 1) {
+                log.info("开始投递关键词: {}", keyword);
+                sendProgress("正在搜索关键词: " + keyword, null, null);
 
-            // 导航到搜索页面（路径参数：jl+城市码 + p1 + sl）
-            page.navigate(baseUrl);
-            PlaywrightUtil.sleep(2);
-
-            // 在搜索框输入关键词并触发搜索（Enter键更稳健）
-            try {
-                Locator keywordInput = findKeywordInput();
-                if (keywordInput == null || keywordInput.count() == 0) {
-                    log.warn("未找到搜索输入框，跳过关键词: {}", keyword);
-                    return;
-                }
-                keywordInput.fill("");
-                keywordInput.fill(keyword);
-                try { keywordInput.press("Enter"); } catch (Exception ignored) {}
+                // 导航到搜索页面（路径参数：jl+城市码 + p1 + sl）
+                page.navigate(buildBaseUrl(1));
                 PlaywrightUtil.sleep(2);
-            } catch (Exception e) {
-                log.warn("搜索框输入关键词失败，跳过当前关键词: {}", e.getMessage());
-                return;
-            }
 
-            // 等待岗位列表加载（CSS选择器）
-            try {
-                page.waitForSelector("div.joblist-box__item",
-                    new Page.WaitForSelectorOptions().setTimeout(10_000));
-            } catch (Exception e) {
-                log.warn("等待岗位列表超时，跳过当前关键词");
-                return;
-            }
-
-            // 遍历所有页面：仅以“下一页”按钮禁用状态为主，最多50页
-            int pageNum = 1;
-            while (pageNum <= 50) {
-                if (shouldStop() || isLimit) {
-                    sendProgress("用户取消投递或已达上限", null, null);
-                    return;
+                // 在搜索框输入关键词并触发搜索（Enter键更稳健）
+                try {
+                    Locator keywordInput = findKeywordInput();
+                    if (keywordInput == null || keywordInput.count() == 0) {
+                        log.warn("未找到搜索输入框，跳过关键词: {}", keyword);
+                        return false;
+                    }
+                    keywordInput.fill("");
+                    keywordInput.fill(keyword);
+                    try { keywordInput.press("Enter"); } catch (Exception ignored) {}
+                    PlaywrightUtil.sleep(2);
+                } catch (Exception e) {
+                    log.warn("搜索框输入关键词失败，跳过当前关键词: {}", e.getMessage());
+                    return false;
                 }
 
-                log.info("开始投递【{}】关键词，第【{}】页...", keyword, pageNum);
-                sendProgress(String.format("正在投递第%d页", pageNum), pageNum, 50);
-
-                // 等待岗位列表出现（CSS选择器）
+                // 等待岗位列表加载（CSS选择器）
                 try {
-                    page.waitForSelector("div.positionlist",
+                    page.waitForSelector("div.joblist-box__item",
                         new Page.WaitForSelectorOptions().setTimeout(10_000));
                 } catch (Exception e) {
-                    log.warn("等待岗位列表失败，刷新页面重试");
-                    page.reload();
-                    PlaywrightUtil.sleep(1);
+                    log.warn("等待岗位列表超时，跳过当前关键词");
+                    return false;
                 }
 
-                // 投递当前页面
-                if (!deliverCurrentPage(keyword)) {
-                    break;
-                }
-
+            } else {
+                if (isNextDisabled()) return false;
+                Locator nextBtn = page.locator("a.soupager__btn:has-text(\"下一页\")").first();
+                nextBtn.scrollIntoViewIfNeeded();
+                nextBtn.click();
                 PlaywrightUtil.sleep(2);
-
-                // 判断是否还有下一页
-                if (isNextDisabled()) {
-                    log.info("下一页按钮不可点击，结束翻页");
-                    break;
-                }
-
-                // 点击下一页
-                Locator nextBtn = page.locator("a.soupager__btn:has-text(\"下一页\")");
-                if (nextBtn.count() > 0) {
-                    try { nextBtn.first().scrollIntoViewIfNeeded(); } catch (Exception ignored) {}
-                    nextBtn.first().click();
-                    PlaywrightUtil.sleep(2);
-                    pageNum++;
-                } else {
-                    log.info("未找到下一页按钮，结束翻页");
-                    break;
-                }
             }
-
-            log.info("关键词【{}】投递完成", keyword);
+            if (shouldStop() || isLimit) return false;
+            sendProgress(String.format("轮询投递【%s】第 %d 页", keyword, pageNum), pageNum, MAX_PAGES);
+            if (!deliverCurrentPage(keyword)) return false;
+            PlaywrightUtil.sleep(2);
+            return !shouldStop() && !isLimit && !isNextDisabled();
         } catch (Exception e) {
-            log.error("投递关键词【{}】时出现异常", keyword, e);
+            log.error("投递关键词【{}】第 {} 页时出现异常", keyword, pageNum, e);
+            sendProgress("关键词【" + keyword + "】搜索失败，继续其他关键词", null, null);
+            return false;
         }
     }
 
@@ -504,14 +476,6 @@ public class ZhiLian {
         } catch (Exception e) {
             return false;
         }
-    }
-
-    /**
-     * 设置最大页数（已废弃：使用“下一页不可点击”+最多50页）
-     */
-    private void setMaxPages() {
-        // 保留方法避免旧调用报错，但不再依赖输入框改页码
-        maxPage = 50;
     }
 
     /**
