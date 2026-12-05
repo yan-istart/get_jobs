@@ -2,7 +2,7 @@ package com.getjobs.worker.service;
 
 import com.getjobs.application.service.ConfigService;
 import com.getjobs.worker.dto.JobProgressMessage;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.ZhilianSession;
 import com.getjobs.worker.zhilian.ZhiLian;
 import com.getjobs.worker.zhilian.ZhilianConfig;
 import com.microsoft.playwright.Page;
@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 public class ZhilianJobService implements JobPlatformService {
     private static final String PLATFORM = "zhilian";
 
-    private final PlaywrightManager playwrightManager;
+    private final ZhilianSession zhilianSession;
     private final ObjectProvider<ZhiLian> zhilianProvider;
     private final ConfigService configService;
 
@@ -44,17 +44,17 @@ public class ZhilianJobService implements JobPlatformService {
         try {
             // 浏览器可能已被手动关闭 / 崩溃，先确保可用，必要时重新拉起
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查浏览器状态..."));
-            playwrightManager.ensureReady();
+            zhilianSession.ensureReady();
 
             // 获取智联招聘页面实例
-            Page page = playwrightManager.getZhilianPage();
+            Page page = zhilianSession.getPage();
             if (page == null) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "智联招聘页面未初始化"));
                 return;
             }
 
             // 检查是否已登录
-            if (!playwrightManager.isLoggedIn(PLATFORM)) {
+            if (!zhilianSession.isLoggedIn()) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先登录智联招聘"));
                 return;
             }
@@ -64,7 +64,7 @@ public class ZhilianJobService implements JobPlatformService {
             shouldStop = false;
 
             // 暂停后台登录监控，避免与投递流程并发访问同一Page
-            playwrightManager.pauseZhilianMonitoring();
+            zhilianSession.pauseMonitoring();
 
             // 加载配置（统一从 zhilian_config 专表读取）
             ZhilianConfig config = configService.getZhilianConfig();
@@ -89,7 +89,7 @@ public class ZhilianJobService implements JobPlatformService {
             zhilian.prepare();
 
             // 必须跑在 Playwright 专用线程上，否则会和后台登录监控并发操作同一条连接
-            int deliveredCount = playwrightManager.callOnPlaywright(zhilian::execute);
+            int deliveredCount = zhilianSession.callOnPage(zhilian::execute);
 
             progressCallback.accept(JobProgressMessage.success(PLATFORM,
                 String.format("投递任务完成，共投递%d个职位", deliveredCount)));
@@ -101,7 +101,7 @@ public class ZhilianJobService implements JobPlatformService {
             shouldStop = false;
             // 恢复后台登录监控
             try {
-                playwrightManager.resumeZhilianMonitoring();
+                zhilianSession.resumeMonitoring();
             } catch (Exception ignored) {}
         }
     }
@@ -119,7 +119,7 @@ public class ZhilianJobService implements JobPlatformService {
         Map<String, Object> status = new HashMap<>();
         status.put("platform", PLATFORM);
         status.put("isRunning", isRunning);
-        status.put("isLoggedIn", playwrightManager.isLoggedIn(PLATFORM));
+        status.put("isLoggedIn", zhilianSession.isLoggedIn());
         return status;
     }
 

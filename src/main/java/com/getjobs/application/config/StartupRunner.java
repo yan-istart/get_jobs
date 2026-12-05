@@ -6,12 +6,13 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
-import com.getjobs.worker.manager.LiepinSession;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.PlatformSession;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 应用启动后自动打开管理页面
@@ -29,10 +30,7 @@ public class StartupRunner implements ApplicationRunner {
     private static final String BACKEND_URL = "http://localhost:";
 
     @Autowired
-    private PlaywrightManager playwrightManager;
-
-    @Autowired
-    private LiepinSession liepinSession;
+    private List<PlatformSession> platformSessions;
 
     @Override
     public void run(ApplicationArguments args) throws Exception {
@@ -43,20 +41,20 @@ public class StartupRunner implements ApplicationRunner {
             log.info("未找到可用的管理页面，跳过自动打开浏览器");
         }
 
-        // 在尝试打开管理页面之后，初始化 Playwright（满足“先打开管理页，再实例化”）
-        try {
-            playwrightManager.init();
-        } catch (Exception e) {
-            log.error("Playwright 初始化失败: {}", e.getMessage());
-            throw e;
-        }
-
-        // 猎聘使用独立浏览器会话，可以和 Boss 同时投递；初始化失败不影响主流程
-        try {
-            liepinSession.ensureReady();
-        } catch (Exception e) {
-            log.error("猎聘独立浏览器初始化失败（稍后可从猎聘页面重试）: {}", e.getMessage());
-        }
+        // 在尝试打开管理页面之后，初始化各平台独立浏览器会话。
+        // 四个会话各自启动 Chrome，并行初始化可以明显缩短总启动时间；
+        // 单个平台失败不影响其他平台使用。
+        List<CompletableFuture<Void>> startups = platformSessions.stream()
+                .map(session -> CompletableFuture.runAsync(() -> {
+                    try {
+                        session.ensureReady();
+                    } catch (Exception e) {
+                        log.error("{}独立浏览器初始化失败（稍后可在对应平台页面重试）: {}",
+                                session.getDisplayName(), e.getMessage());
+                    }
+                }))
+                .toList();
+        CompletableFuture.allOf(startups.toArray(new CompletableFuture[0])).join();
     }
 
     /**

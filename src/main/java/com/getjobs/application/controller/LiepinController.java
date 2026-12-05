@@ -298,15 +298,12 @@ public class LiepinController {
     public ResponseEntity<Map<String, Object>> logoutLiepin() {
         Map<String, Object> response = new HashMap<>();
         try {
-            // 更新登录状态为未登录并触发SSE通知
-            liepinSession.setLoggedIn(false);
-
             // 清空数据库中猎聘平台的所有 Cookie 值
             cookieService.clearCookieByPlatform("liepin", "manual logout");
 
-            // 只清理猎聘独立上下文，不影响 Boss 的共享上下文
+            // 清理猎聘独立上下文并回到首页，不影响其他平台
             try {
-                liepinSession.clearCookies();
+                liepinSession.logout();
             } catch (Exception e) {
                 log.warn("清理猎聘上下文Cookie时发生异常，但不影响退出流程: {}", e.getMessage());
             }

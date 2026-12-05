@@ -4,7 +4,7 @@ import com.getjobs.application.entity.CookieEntity;
 import com.getjobs.application.entity.ZhilianConfigEntity;
 import com.getjobs.application.service.CookieService;
 import com.getjobs.application.service.ZhilianService;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.ZhilianSession;
 import com.getjobs.worker.service.ZhilianJobService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,7 +31,7 @@ public class ZhilianController {
     private ZhilianService zhilianService;
 
     @Autowired
-    private PlaywrightManager playwrightManager;
+    private ZhilianSession zhilianSession;
 
     @Autowired
     private CookieService cookieService;
@@ -99,7 +99,7 @@ public class ZhilianController {
         Map<String, Object> response = new HashMap<>();
 
         try {
-            boolean isLoggedIn = playwrightManager.isLoggedIn("zhilian");
+            boolean isLoggedIn = zhilianSession.isLoggedIn();
             response.put("success", true);
             response.put("isLoggedIn", isLoggedIn);
             response.put("message", isLoggedIn ? "已登录" : "未登录");
@@ -120,7 +120,7 @@ public class ZhilianController {
     public ResponseEntity<Map<String, Object>> triggerZhilianLogin() {
         Map<String, Object> response = new HashMap<>();
         try {
-            playwrightManager.triggerZhilianLogin();
+            zhilianSession.triggerLogin();
             response.put("success", true);
             response.put("message", "已尝试打开智联二维码登录入口，请在浏览器扫码登录");
             return ResponseEntity.ok(response);
@@ -140,14 +140,12 @@ public class ZhilianController {
         Map<String, Object> response = new HashMap<>();
         try {
             // 更新登录状态为未登录并触发SSE通知
-            playwrightManager.setLoginStatus("zhilian", false);
-
             // 清空数据库中 智联招聘 平台的所有 Cookie 值
             cookieService.clearCookieByPlatform("zhilian", "manual logout");
 
             // 清理运行中的上下文Cookie
             try {
-                playwrightManager.clearZhilianCookies();
+                zhilianSession.logout();
             } catch (Exception e) {
                 log.warn("清理智联招聘上下文Cookie时发生异常，但不影响退出流程: {}", e.getMessage());
             }
@@ -202,7 +200,7 @@ public class ZhilianController {
     public ResponseEntity<Map<String, Object>> saveZhilianCookie() {
         Map<String, Object> response = new HashMap<>();
         try {
-            playwrightManager.saveZhilianCookiesToDb("manual save");
+            zhilianSession.saveCookiesToDb("manual save");
             response.put("success", true);
             response.put("message", "已主动保存智联招聘Cookie到数据库");
             return ResponseEntity.ok(response);
@@ -271,7 +269,7 @@ public class ZhilianController {
 
         try {
             // 未登录则不允许启动
-            if (!playwrightManager.isLoggedIn("zhilian")) {
+            if (!zhilianSession.isLoggedIn()) {
                 response.put("success", false);
                 response.put("message", "请先登录智联招聘");
                 response.put("status", "not_logged_in");

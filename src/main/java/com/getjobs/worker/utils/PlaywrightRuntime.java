@@ -23,7 +23,7 @@ import java.util.Map;
 /**
  * Playwright 启动与 Cookie 处理的公共工具。
  *
- * <p>原先这些逻辑只存在于 {@code PlaywrightManager} 中。猎聘拆成独立浏览器会话后，
+ * <p>原先这些逻辑只存在于共享的 PlaywrightManager 中。各平台拆成独立浏览器会话后，
  * 两套会话必须使用完全一致的反检测参数和 driver 查找规则，否则某一边会悄悄退回
  * 官方 driver、被平台识别，或者启动参数不一致导致行为难以复现。这里统一收敛。</p>
  */

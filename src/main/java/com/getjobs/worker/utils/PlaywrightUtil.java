@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * 这里原来还有一整套独立的浏览器初始化（launch + newContext + 伪造 UA + addInitScript 注入 stealth 脚本），
  * 那是迁到 patchright 之前的旧方案，全部是反检测的泄漏点，已删除。
- * 浏览器统一由 {@link com.getjobs.worker.manager.PlaywrightManager} 管理，不要在这里再起一个。
+ * 浏览器统一由各平台独立的 PlatformSession 管理，不要在这里再起一个。
  */
 @Slf4j
 public class PlaywrightUtil {

@@ -19,7 +19,7 @@ import java.util.function.Consumer;
  * 负责猎聘平台的自动投递任务管理。
  *
  * <p>猎聘现在跑在 {@link LiepinSession} 自己的 Chrome 和单线程上，
- * 与 Boss 等共享 PlaywrightManager 的平台互不阻塞，可以同时投递。</p>
+ * 其他平台也各自拥有独立会话，因此可以同时投递、互不阻塞。</p>
  */
 @Slf4j
 @Service

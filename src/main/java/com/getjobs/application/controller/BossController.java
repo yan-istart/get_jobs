@@ -3,7 +3,7 @@ package com.getjobs.application.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.getjobs.application.service.CookieService;
 import com.getjobs.worker.dto.JobProgressMessage;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.BossSession;
 import com.getjobs.worker.service.BossJobService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -34,7 +34,7 @@ public class BossController {
     private static final ObjectMapper objectMapper = new ObjectMapper();
 
     private final BossJobService bossJobService;
-    private final PlaywrightManager playwrightManager;
+    private final BossSession bossSession;
     private final CookieService cookieService;
 
     private final List<SseEmitter> bossProgressEmitters = new CopyOnWriteArrayList<>();
@@ -89,7 +89,7 @@ public class BossController {
     public ResponseEntity<Map<String, Object>> startBoss() {
         Map<String, Object> response = new HashMap<>();
         try {
-            if (!playwrightManager.isLoggedIn("boss")) {
+            if (!bossSession.isLoggedIn()) {
                 response.put("success", false);
                 response.put("message", "请先登录Boss直聘");
                 response.put("status", "not_logged_in");
@@ -151,12 +151,11 @@ public class BossController {
     public ResponseEntity<Map<String, Object>> logoutBoss() {
         Map<String, Object> response = new HashMap<>();
         try {
-            playwrightManager.setLoginStatus("boss", false);
             cookieService.clearCookieByPlatform("boss", "manual logout");
-            try { 
-                playwrightManager.clearBossCookies(); 
-            } catch (Exception e) { 
-                log.warn("清理Boss上下文Cookie异常: {}", e.getMessage()); 
+            try {
+                bossSession.logout();
+            } catch (Exception e) {
+                log.warn("清理Boss上下文Cookie异常: {}", e.getMessage());
             }
             response.put("success", true);
             response.put("message", "Boss已退出登录，数据库Cookie和上下文Cookie均已清理");

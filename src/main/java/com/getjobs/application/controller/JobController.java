@@ -6,8 +6,11 @@ import com.getjobs.application.entity.Job51ConfigEntity;
 import com.getjobs.application.entity.Job51OptionEntity;
 import com.getjobs.application.service.CookieService;
 import com.getjobs.application.service.Job51Service;
+import com.getjobs.worker.manager.BossSession;
+import com.getjobs.worker.manager.Job51Session;
 import com.getjobs.worker.manager.LiepinSession;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.PlatformStatusHub;
+import com.getjobs.worker.manager.ZhilianSession;
 // Boss 控制器已独立，移除 Boss 依赖
 import com.getjobs.worker.service.Job51JobService;
 import com.getjobs.worker.dto.JobProgressMessage;
@@ -45,7 +48,10 @@ public class JobController {
     // Services / Managers
     private final Job51Service job51Service;
     private final Job51JobService job51JobService;
-    private final PlaywrightManager playwrightManager;
+    private final PlatformStatusHub statusHub;
+    private final BossSession bossSession;
+    private final Job51Session job51Session;
+    private final ZhilianSession zhilianSession;
     private final LiepinSession liepinSession;
     private final CookieService cookieService;
 
@@ -93,7 +99,7 @@ public class JobController {
         SseEmitter emitter = new SseEmitter(0L);
         loginStatusEmitters.add(emitter);
 
-        playwrightManager.addLoginStatusListener(this::sendLoginStatusChange);
+        statusHub.addLoginStatusListener(this::sendLoginStatusChange);
 
         emitter.onCompletion(() -> {
             log.info("登录状态SSE连接已完成");
@@ -111,10 +117,10 @@ public class JobController {
         });
 
         try {
-            boolean bossLoggedIn = playwrightManager.isLoggedIn("boss");
+            boolean bossLoggedIn = bossSession.isLoggedIn();
             boolean liepinLoggedIn = liepinSession.isLoggedIn();
-            boolean job51LoggedIn = playwrightManager.isLoggedIn("51job");
-            boolean zhilianLoggedIn = playwrightManager.isLoggedIn("zhilian");
+            boolean job51LoggedIn = job51Session.isLoggedIn();
+            boolean zhilianLoggedIn = zhilianSession.isLoggedIn();
 
             emitter.send(SseEmitter.event()
                     .name("connected")
@@ -155,7 +161,7 @@ public class JobController {
         job51ProgressEmitters.removeAll(deadEmitters);
     }
 
-    private void sendLoginStatusChange(PlaywrightManager.LoginStatusChange change) {
+    private void sendLoginStatusChange(PlatformStatusHub.LoginStatusChange change) {
         List<SseEmitter> deadEmitters = new CopyOnWriteArrayList<>();
         for (SseEmitter emitter : loginStatusEmitters) {
             try {
@@ -287,7 +293,7 @@ public class JobController {
     public ResponseEntity<Map<String, Object>> triggerLogin() {
         Map<String, Object> response = new HashMap<>();
         try {
-            playwrightManager.trigger51jobLogin();
+            job51Session.triggerLogin();
             response.put("success", true);
             response.put("message", "已打开51job登录页并尝试点击扫码登录，请扫码完成登录");
             return ResponseEntity.ok(response);
@@ -304,7 +310,7 @@ public class JobController {
     public ResponseEntity<Map<String, Object>> checkLoginStatus51() {
         Map<String, Object> response = new HashMap<>();
         try {
-            boolean isLoggedIn = playwrightManager.isLoggedIn("51job");
+            boolean isLoggedIn = job51Session.isLoggedIn();
             response.put("success", true);
             response.put("isLoggedIn", isLoggedIn);
             response.put("message", isLoggedIn ? "已登录" : "未登录");
@@ -322,9 +328,8 @@ public class JobController {
     public ResponseEntity<Map<String, Object>> logout51job() {
         Map<String, Object> response = new HashMap<>();
         try {
-            playwrightManager.setLoginStatus("51job", false);
             cookieService.clearCookieByPlatform("51job", "manual logout");
-            try { playwrightManager.clear51jobCookies(); } catch (Exception e) { log.warn("清理51job上下文Cookie异常: {}", e.getMessage()); }
+            try { job51Session.logout(); } catch (Exception e) { log.warn("清理51job上下文Cookie异常: {}", e.getMessage()); }
             response.put("success", true);
             response.put("message", "51job已退出登录，数据库Cookie和上下文Cookie均已清理");
             return ResponseEntity.ok(response);
@@ -369,7 +374,7 @@ public class JobController {
     public ResponseEntity<Map<String, Object>> save51jobCookie() {
         Map<String, Object> response = new HashMap<>();
         try {
-            playwrightManager.save51jobCookiesToDb("manual save");
+            job51Session.saveCookiesToDb("manual save");
             response.put("success", true);
             response.put("message", "已主动保存51job Cookie到数据库");
             return ResponseEntity.ok(response);
@@ -385,7 +390,7 @@ public class JobController {
     public ResponseEntity<Map<String, Object>> start51jobJob() {
         Map<String, Object> response = new HashMap<>();
         try {
-            if (!playwrightManager.isLoggedIn("51job")) {
+            if (!job51Session.isLoggedIn()) {
                 response.put("success", false);
                 response.put("message", "请先登录51job");
                 response.put("status", "not_logged_in");

@@ -4,7 +4,7 @@ import com.getjobs.application.service.ConfigService;
 import com.getjobs.worker.dto.JobProgressMessage;
 import com.getjobs.worker.job51.Job51;
 import com.getjobs.worker.job51.Job51Config;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.Job51Session;
 import com.microsoft.playwright.Page;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 public class Job51JobService implements JobPlatformService {
     private static final String PLATFORM = "51job";
 
-    private final PlaywrightManager playwrightManager;
+    private final Job51Session job51Session;
     private final ObjectProvider<Job51> job51Provider;
     private final ConfigService configService;
 
@@ -44,17 +44,17 @@ public class Job51JobService implements JobPlatformService {
         try {
             // 浏览器可能已被手动关闭 / 崩溃，先确保可用，必要时重新拉起
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查浏览器状态..."));
-            playwrightManager.ensureReady();
+            job51Session.ensureReady();
 
             // 获取51job页面实例
-            Page page = playwrightManager.getJob51Page();
+            Page page = job51Session.getPage();
             if (page == null) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "51job页面未初始化"));
                 return;
             }
 
             // 检查是否已登录
-            if (!playwrightManager.isLoggedIn(PLATFORM)) {
+            if (!job51Session.isLoggedIn()) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先登录51job"));
                 return;
             }
@@ -64,7 +64,7 @@ public class Job51JobService implements JobPlatformService {
             shouldStop = false;
 
             // 暂停后台登录监控，避免与投递流程并发访问同一Page
-            playwrightManager.pause51jobMonitoring();
+            job51Session.pauseMonitoring();
 
             // 加载配置（统一从 job51_config 专表读取）
             Job51Config config = configService.getJob51Config();
@@ -96,7 +96,7 @@ public class Job51JobService implements JobPlatformService {
             job51.prepare();
 
             // 必须跑在 Playwright 专用线程上，否则会和后台登录监控并发操作同一条连接
-            int deliveredCount = playwrightManager.callOnPlaywright(job51::execute);
+            int deliveredCount = job51Session.callOnPage(job51::execute);
 
             progressCallback.accept(JobProgressMessage.success(PLATFORM,
                 String.format("投递任务完成，共投递%d个职位", deliveredCount)));
@@ -108,7 +108,7 @@ public class Job51JobService implements JobPlatformService {
             shouldStop = false;
             // 恢复后台登录监控
             try {
-                playwrightManager.resume51jobMonitoring();
+                job51Session.resumeMonitoring();
             } catch (Exception ignored) {}
         }
     }
@@ -126,7 +126,7 @@ public class Job51JobService implements JobPlatformService {
         Map<String, Object> status = new HashMap<>();
         status.put("platform", PLATFORM);
         status.put("isRunning", isRunning);
-        status.put("isLoggedIn", playwrightManager.isLoggedIn(PLATFORM));
+        status.put("isLoggedIn", job51Session.isLoggedIn());
         return status;
     }
 

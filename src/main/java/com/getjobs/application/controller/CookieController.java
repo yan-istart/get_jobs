@@ -2,8 +2,7 @@ package com.getjobs.application.controller;
 
 import com.getjobs.application.entity.CookieEntity;
 import com.getjobs.application.service.CookieService;
-import com.getjobs.worker.manager.LiepinSession;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.PlatformSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -25,8 +24,7 @@ import java.util.*;
 public class CookieController {
 
     private final CookieService cookieService;
-    private final PlaywrightManager playwrightManager;
-    private final LiepinSession liepinSession;
+    private final List<PlatformSession> sessions;
 
     private static final Set<String> ALLOWED_PLATFORMS = Set.of("boss", "liepin", "51job", "zhilian");
 
@@ -78,12 +76,11 @@ public class CookieController {
                 return ResponseEntity.badRequest().body(response);
             }
 
-            if ("liepin".equals(platform)) {
-                // 猎聘 Cookie 在独立浏览器会话里，必须从 LiepinSession 取
-                liepinSession.saveCookiesToDb(remark);
-            } else {
-                playwrightManager.saveCookiesToDb(platform, remark);
-            }
+            PlatformSession session = sessions.stream()
+                    .filter(item -> item.getPlatform().equals(platform))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("平台会话不存在: " + platform));
+            session.saveCookiesToDb(remark);
             response.put("success", true);
             response.put("message", String.format("已主动保存 %s Cookie 到数据库", platform));
             return ResponseEntity.ok(response);

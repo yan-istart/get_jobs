@@ -21,7 +21,7 @@ public class CookieSeedInitializer implements CommandLineRunner {
     private final CookieService cookieService;
 
     /**
-     * 统一平台标识（与控制器/PlaywrightManager 保持一致）
+     * 统一平台标识（与控制器/PlatformSession 保持一致）
      */
     private static final List<String> PLATFORMS = List.of("boss", "liepin", "51job", "zhilian");
 

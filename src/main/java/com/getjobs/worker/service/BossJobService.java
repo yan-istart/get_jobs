@@ -4,7 +4,7 @@ import com.getjobs.application.service.ConfigService;
 import com.getjobs.worker.boss.Boss;
 import com.getjobs.worker.boss.BossConfig;
 import com.getjobs.worker.dto.JobProgressMessage;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.BossSession;
 import com.microsoft.playwright.Page;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 public class BossJobService implements JobPlatformService {
     private static final String PLATFORM = "boss";
 
-    private final PlaywrightManager playwrightManager;
+    private final BossSession bossSession;
     private final ConfigService configService;
     private final ObjectProvider<Boss> bossProvider;
 
@@ -47,17 +47,17 @@ public class BossJobService implements JobPlatformService {
             // 浏览器可能已经被关掉（手动关窗口 / Chrome 崩溃），这时各字段仍非空，
             // 但每个操作都会抛 TargetClosedError。先确保浏览器可用，必要时重新拉起。
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查浏览器状态..."));
-            playwrightManager.ensureReady();
+            bossSession.ensureReady();
 
             // 获取Boss页面实例
-            Page page = playwrightManager.getBossPage();
+            Page page = bossSession.getPage();
             if (page == null) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "Boss页面未初始化"));
                 return;
             }
 
             // 检查是否已登录
-            if (!playwrightManager.isLoggedIn(PLATFORM)) {
+            if (!bossSession.isLoggedIn()) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先登录Boss直聘"));
                 return;
             }
@@ -68,7 +68,7 @@ public class BossJobService implements JobPlatformService {
             runningSince = System.currentTimeMillis();
 
             // 暂停后台登录监控，避免与投递流程并发访问同一Page
-            playwrightManager.pauseBossMonitoring();
+            bossSession.pauseMonitoring();
 
             // 加载配置（统一从 boss_config 专表读取）
             BossConfig config = configService.getBossConfig();
@@ -95,7 +95,7 @@ public class BossJobService implements JobPlatformService {
             // 整个投递流程必须跑在 Playwright 专用线程上。
             // 原来跑在 ForkJoinPool 上，会和 scheduling-1 的登录监控同时操作同一条
             // Playwright 连接，导航被打断报 net::ERR_ABORTED，整个任务直接挂掉。
-            int deliveredCount = playwrightManager.callOnPlaywright(boss::execute);
+            int deliveredCount = bossSession.callOnPage(boss::execute);
 
             progressCallback.accept(JobProgressMessage.success(PLATFORM,
                 String.format("投递任务完成，共发起%d个聊天", deliveredCount)));
@@ -108,7 +108,7 @@ public class BossJobService implements JobPlatformService {
             runningSince = 0L;
             // 恢复后台登录监控
             try {
-                playwrightManager.resumeBossMonitoring();
+                bossSession.resumeMonitoring();
             } catch (Exception ignored) {}
         }
     }
@@ -140,7 +140,7 @@ public class BossJobService implements JobPlatformService {
                 isRunning = false;
                 runningSince = 0L;
                 try {
-                    playwrightManager.resumeBossMonitoring();
+                    bossSession.resumeMonitoring();
                 } catch (Exception ignored) {}
             }
         }, "boss-stop-watchdog").start();
@@ -160,7 +160,7 @@ public class BossJobService implements JobPlatformService {
         Map<String, Object> status = new HashMap<>();
         status.put("platform", PLATFORM);
         status.put("isRunning", isRunning);
-        status.put("isLoggedIn", playwrightManager.isLoggedIn(PLATFORM));
+        status.put("isLoggedIn", bossSession.isLoggedIn());
         return status;
     }
 
