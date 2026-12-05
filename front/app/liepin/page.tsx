@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import AnalysisContent from '@/app/liepin/analysis/AnalysisContent'
 import PageHeader from '@/app/components/PageHeader'
 import { API_BASE } from '@/lib/api'
+import { usePlatformRunning } from '@/lib/use-platform-running'
 
 interface LiepinConfig {
   id?: number
@@ -45,7 +46,7 @@ export default function LiepinPage() {
   const [saveResult, setSaveResult] = useState<{ success: boolean; message: string } | null>(null)
   const [isCustomCity, setIsCustomCity] = useState(false) // 是否手动输入城市
   const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const [isDelivering, setIsDelivering] = useState(false)
+  const { isRunning: isDelivering, setIsRunning: setIsDelivering, refresh: refreshDeliveryStatus } = usePlatformRunning('liepin')
   const [checkingLogin, setCheckingLogin] = useState(true)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const [showLogoutResultDialog, setShowLogoutResultDialog] = useState(false)
@@ -208,11 +209,13 @@ export default function LiepinPage() {
         // 启动失败：不弹框
         console.warn('启动失败：', data.message)
         setIsDelivering(false)
+        refreshDeliveryStatus()
       }
     } catch (error) {
       console.error('Failed to start delivery:', error)
       // 启动失败：不弹框
       setIsDelivering(false)
+      refreshDeliveryStatus()
     }
   }
 
@@ -230,9 +233,11 @@ export default function LiepinPage() {
         // 停止失败：不弹框
         console.warn('停止失败：', data.message)
       }
+      refreshDeliveryStatus()
     } catch (error) {
       console.error('Failed to stop delivery:', error)
       // 停止失败：不弹框
+      refreshDeliveryStatus()
     }
   }
 
@@ -276,13 +281,13 @@ export default function LiepinPage() {
               <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
                 <BiPlay className="mr-1" /> 检查登录中...
               </Button>
-            ) : !isLoggedIn ? (
-              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-                <BiPlay className="mr-1" /> 请先登录猎聘
-              </Button>
             ) : isDelivering ? (
               <Button onClick={handleStopDelivery} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
                 <BiStop className="mr-1" /> 停止投递
+              </Button>
+            ) : !isLoggedIn ? (
+              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
+                <BiPlay className="mr-1" /> 请先登录猎聘
               </Button>
             ) : (
               <Button onClick={handleStartDelivery} size="sm" className="rounded-full bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">

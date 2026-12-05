@@ -12,6 +12,7 @@ import PageHeader from '@/app/components/PageHeader'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import AnalysisContent from '@/app/51job/analysis/AnalysisContent'
 import { API_BASE } from '@/lib/api'
+import { usePlatformRunning } from '@/lib/use-platform-running'
 
 interface Job51Config {
   id?: number
@@ -29,7 +30,7 @@ const MAX_SALARY_SELECTIONS = 5
 export default function Job51Page() {
   const API = process.env.API_BASE_URL || `${API_BASE}`
   const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const [isDelivering, setIsDelivering] = useState(false)
+  const { isRunning: isDelivering, setIsRunning: setIsDelivering, refresh: refreshDeliveryStatus } = usePlatformRunning('51job')
   const [checkingLogin, setCheckingLogin] = useState(true)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
@@ -280,10 +281,12 @@ export default function Job51Page() {
       if (!data.success) {
         console.warn('[51job] 启动失败：', data.message)
         setIsDelivering(false)
+        refreshDeliveryStatus()
       }
     } catch (error) {
       console.error('[51job] 启动投递失败：', error)
       setIsDelivering(false)
+      refreshDeliveryStatus()
     }
   }
 
@@ -294,6 +297,7 @@ export default function Job51Page() {
         // 后端返回错误状态码，恢复按钮
         console.warn('[51job] 停止投递请求失败，状态码:', response.status)
         setIsDelivering(false)
+        refreshDeliveryStatus()
         return
       }
       
@@ -309,10 +313,12 @@ export default function Job51Page() {
         console.warn('[51job] 停止投递失败:', data.message)
         setIsDelivering(false)
       }
+      refreshDeliveryStatus()
     } catch (error) {
       // 网络异常或后端未启动，恢复按钮状态
       console.error('[51job] 停止投递请求异常:', error)
       setIsDelivering(false)
+      refreshDeliveryStatus()
     }
   }
 
@@ -410,13 +416,13 @@ export default function Job51Page() {
               <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
                 <BiPlay className="mr-1" /> 检查登录中...
               </Button>
-            ) : !isLoggedIn ? (
-              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-                <BiPlay className="mr-1" /> 请先登录51job
-              </Button>
             ) : isDelivering ? (
               <Button onClick={handleStopDelivery} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
                 <BiStop className="mr-1" /> 停止投递
+              </Button>
+            ) : !isLoggedIn ? (
+              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
+                <BiPlay className="mr-1" /> 请先登录51job
               </Button>
             ) : (
               <Button onClick={handleStartDelivery} size="sm" className="rounded-full bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
