@@ -12,11 +12,12 @@ spring:
     charset: UTF-8
     location: classpath:banner.txt
   datasource:
-    url: jdbc:sqlite:./db/getjobs.db
+    url: jdbc:sqlite:./db/getjobs.db?journal_mode=WAL&busy_timeout=5000
     driver-class-name: org.sqlite.JDBC
     hikari:
       maximum-pool-size: 5
       connection-test-query: SELECT 1
+      connection-init-sql: PRAGMA busy_timeout=5000
   sql:
     init:
       mode: never  # 数据库文件已存在，不需要自动初始化

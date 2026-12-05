@@ -4,22 +4,22 @@ import com.getjobs.application.service.ConfigService;
 import com.getjobs.worker.dto.JobProgressMessage;
 import com.getjobs.worker.liepin.Liepin;
 import com.getjobs.worker.liepin.LiepinConfig;
-import com.getjobs.worker.manager.PlaywrightManager;
-import com.microsoft.playwright.Page;
+import com.getjobs.worker.manager.LiepinSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
 /**
  * 猎聘任务服务
- * 负责猎聘平台的自动投递任务管理
+ * 负责猎聘平台的自动投递任务管理。
+ *
+ * <p>猎聘现在跑在 {@link LiepinSession} 自己的 Chrome 和单线程上，
+ * 与 Boss 等共享 PlaywrightManager 的平台互不阻塞，可以同时投递。</p>
  */
 @Slf4j
 @Service
@@ -28,7 +28,7 @@ public class LiepinJobService implements JobPlatformService {
 
     private static final String PLATFORM = "liepin";
 
-    private final PlaywrightManager playwrightManager;
+    private final LiepinSession liepinSession;
     private final ConfigService configService;
     private final ObjectProvider<Liepin> liepinProvider;
 
@@ -46,17 +46,16 @@ public class LiepinJobService implements JobPlatformService {
         }
 
         try {
-            // 浏览器可能已被手动关闭 / 崩溃，先确保可用，必要时重新拉起
-            progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查浏览器状态..."));
-            playwrightManager.ensureReady();
+            // 独立浏览器可能已被手动关闭 / 崩溃，先确保可用，必要时重新拉起
+            progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查猎聘浏览器状态..."));
+            liepinSession.ensureReady();
 
-            Page page = playwrightManager.getLiepinPage();
-            if (page == null) {
+            if (liepinSession.getPage() == null) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "猎聘页面未初始化"));
                 return;
             }
 
-            if (!playwrightManager.isLoggedIn(PLATFORM)) {
+            if (!liepinSession.isLoggedIn()) {
                 progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先登录猎聘"));
                 return;
             }
@@ -64,8 +63,8 @@ public class LiepinJobService implements JobPlatformService {
             isRunning = true;
             shouldStop = false;
 
-            // 暂停后台登录监控，避免并发访问冲突
-            playwrightManager.pauseLiepinMonitoring();
+            // 暂停后台登录监控，避免并发访问同一页面
+            liepinSession.pauseMonitoring();
 
             // 加载配置（统一通过 ConfigService 从专表读取）
             LiepinConfig config = configService.getLiepinConfig();
@@ -73,7 +72,7 @@ public class LiepinJobService implements JobPlatformService {
 
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "开始投递任务..."));
 
-            // 创建并执行 Bean
+            // 创建并执行 Bean；所有页面操作都必须在猎聘会话线程上执行
             Liepin.ProgressCallback cb = (message, current, total) -> {
                 if (current != null && total != null) {
                     progressCallback.accept(JobProgressMessage.progress(PLATFORM, message, current, total));
@@ -82,14 +81,14 @@ public class LiepinJobService implements JobPlatformService {
                 }
             };
 
-            Liepin liepin = liepinProvider.getObject();
-            liepin.setPage(page);
-            liepin.setConfig(config);
-            liepin.setProgressCallback(cb);
-            liepin.setShouldStopCallback(this::shouldStop);
-
-            // 必须跑在 Playwright 专用线程上，否则会和后台登录监控并发操作同一条连接
-            int deliveredCount = playwrightManager.callOnPlaywright(liepin::execute);
+            int deliveredCount = liepinSession.callOnPage(() -> {
+                Liepin liepin = liepinProvider.getObject();
+                liepin.setPage(liepinSession.getPage());
+                liepin.setConfig(config);
+                liepin.setProgressCallback(cb);
+                liepin.setShouldStopCallback(this::shouldStop);
+                return liepin.execute();
+            });
 
             progressCallback.accept(JobProgressMessage.success(PLATFORM,
                 String.format("投递任务完成，共发起%d个聊天", deliveredCount)));
@@ -100,8 +99,9 @@ public class LiepinJobService implements JobPlatformService {
             isRunning = false;
             shouldStop = false;
             try {
-                playwrightManager.resumeLiepinMonitoring();
-            } catch (Exception ignored) {}
+                liepinSession.resumeMonitoring();
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -123,7 +123,7 @@ public class LiepinJobService implements JobPlatformService {
         Map<String, Object> status = new HashMap<>();
         status.put("platform", PLATFORM);
         status.put("isRunning", isRunning);
-        status.put("isLoggedIn", playwrightManager.isLoggedIn(PLATFORM));
+        status.put("isLoggedIn", liepinSession.isLoggedIn());
         return status;
     }
 
@@ -140,6 +140,4 @@ public class LiepinJobService implements JobPlatformService {
     public boolean shouldStop() {
         return shouldStop;
     }
-
-    
 }

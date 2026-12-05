@@ -38,8 +38,8 @@ import java.util.function.Consumer;
 /**
  * Playwright管理器
  * Spring管理的单例Bean，在应用启动时自动初始化Playwright实例
- * 支持4个求职平台的共享BrowserContext和登录状态监控
- * 所有平台在同一个浏览器窗口的不同标签页中运行
+ * Boss/51job/智联共享同一个BrowserContext和同一条 Playwright 线程；
+ * 猎聘使用独立的 {@link LiepinSession}（独立 Chrome + 独立线程），两者可以并行投递。
  */
 @Slf4j
 @Getter
@@ -63,9 +63,6 @@ public class PlaywrightManager {
     // Boss直聘页面
     private Page bossPage;
 
-    // 猎聘页面
-    private Page liepinPage;
-
     // 51job页面（预留）
     private Page job51Page;
 
@@ -80,8 +77,6 @@ public class PlaywrightManager {
 
     // 控制是否暂停对bossPage的后台监控，避免与任务执行并发访问同一页面
     private volatile boolean bossMonitoringPaused = false;
-    // 控制是否暂停对liepinPage的后台监控
-    private volatile boolean liepinMonitoringPaused = false;
 
     // 控制是否暂停对51jobPage的后台监控
   private volatile boolean job51MonitoringPaused = false;
@@ -121,11 +116,9 @@ public class PlaywrightManager {
     // 表现就是启动奇慢、投递卡死、管理页面点按钮没反应。
     // 岗位列表页在同一个浏览器里秒开，用它作为落地页。
     private static final String BOSS_ENTRY_URL = "https://www.zhipin.com/web/geek/jobs";
-    private static final String LIEPIN_URL = "https://www.liepin.com";
   private static final String JOB51_URL = "https://www.51job.com";
     private static final String ZHILIAN_URL = "https://www.zhaopin.com";
     private static final String BOSS_DOMAIN = "zhipin.com";
-    private static final String LIEPIN_DOMAIN = "liepin.com";
     private static final String JOB51_DOMAIN = "51job.com";
     private static final String ZHILIAN_DOMAIN = "zhaopin.com";
     // 降噪：51job Cookie保存日志节流状态
@@ -356,10 +349,7 @@ public class PlaywrightManager {
             bossPage.setDefaultTimeout(DEFAULT_TIMEOUT);
             log.info("✓ Boss Page已创建");
 
-            liepinPage = context.newPage();
-            liepinPage.setDefaultTimeout(DEFAULT_TIMEOUT);
-            log.info("✓ 猎聘 Page已创建");
-
+            // 猎聘使用独立的 LiepinSession（独立 Chrome + 独立线程），不再占用共享上下文
             job51Page = context.newPage();
             job51Page.setDefaultTimeout(DEFAULT_TIMEOUT);
             log.info("✓ 51job Page已创建");
@@ -384,7 +374,6 @@ public class PlaywrightManager {
             // 原来用 4 个 ForkJoinPool 线程并发跑，会互相打断导航（net::ERR_ABORTED）
             log.info("开始依次初始化所有平台...");
             setupBossPlatform();
-            setupLiepinPlatform();
             setup51jobPlatform();
             setupZhilianPlatform();
 
@@ -649,186 +638,6 @@ public class PlaywrightManager {
         });
 
         log.info("{}平台登录状态监控已启用", "boss");
-    }
-
-    /**
-     * 设置猎聘平台（加载Cookie、导航、监控）
-     */
-    private void setupLiepinPlatform() {
-        log.info("开始初始化猎聘平台...");
-
-        // 尝试从数据库加载猎聘平台Cookie到上下文
-        try {
-            CookieEntity cookieEntity = cookieService.getCookieByPlatform("liepin");
-            if (cookieEntity != null && cookieEntity.getCookieValue() != null && !cookieEntity.getCookieValue().isBlank()) {
-                String cookieStr = cookieEntity.getCookieValue();
-                List<Cookie> cookies = filterCookiesByDomain(parseCookiesFromString(cookieStr), LIEPIN_DOMAIN);
-
-                if (!cookies.isEmpty()) {
-                    context.addCookies(cookies);
-                    log.info("已从数据库加载猎聘 Cookie并注入浏览器上下文，共 {} 条", cookies.size());
-                } else {
-                    log.warn("解析猎聘Cookie失败，未能加载任何Cookie");
-                }
-            } else {
-                log.info("数据库未找到猎聘Cookie或值为空，跳过Cookie注入");
-            }
-        } catch (Exception e) {
-            log.warn("从数据库加载猎聘Cookie失败: {}", e.getMessage());
-        }
-
-        // 导航到猎聘首页（带重试机制）
-        int maxRetries = 3;
-        boolean navigateSuccess = false;
-        for (int attempt = 1; attempt <= maxRetries; attempt++) {
-            try {
-                liepinPage.navigate(LIEPIN_URL, new Page.NavigateOptions()
-                        .setTimeout(60000)
-                        .setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
-                navigateSuccess = true;
-                break;
-            } catch (Exception e) {
-                // Playwright在并发导航时可能抛出 "Object doesn't exist" 异常，但页面实际已加载
-                boolean pageAccessible = false;
-                try {
-                    String url = liepinPage.url();
-                    pageAccessible = url != null && url.contains("liepin.com");
-                } catch (Exception ignored) {
-                }
-
-                if (pageAccessible) {
-                    navigateSuccess = true;
-                    break;
-                }
-
-                if (attempt < maxRetries) {
-                    try {
-                        Thread.sleep(2000);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                    }
-                }
-            }
-        }
-
-        if (!navigateSuccess) {
-            log.warn("猎聘页面导航失败");
-        }
-
-        // 等待页面网络空闲，确保头部导航渲染完成
-        try {
-            liepinPage.waitForLoadState(LoadState.NETWORKIDLE, new Page.WaitForLoadStateOptions().setTimeout(LOAD_STATE_TIMEOUT));
-        } catch (Exception e) {
-            log.debug("等待猎聘页面网络空闲失败: {}", e.getMessage());
-        }
-
-        // 初始化登录状态并通知（如果有SSE连接会立即推送）
-        setLoginStatus("liepin", checkIfLiepinLoggedIn());
-        // 设置登录状态监控
-        setupLiepinLoginMonitoring(liepinPage);
-    }
-
-    /**
-     * 检查猎聘是否已登录
-     * 已登录：能找到用户头像 <img class="header-quick-menu-user-photo" ...>
-     * 未登录：能找到 <span id="header-quick-menu-login">登录/注册</span>
-     */
-    private boolean checkIfLiepinLoggedIn() {
-        try {
-            // 先检查“登录/注册”入口是否可见，若可见则明确未登录
-            try {
-                Locator loginEntry = liepinPage.locator(
-                    "#header-quick-menu-login, a[href*='login'], a[data-key='login'], button[data-key='login'], text=/登录|注册/").first();
-                if (isVisibleQuick(loginEntry)) {
-                    log.info("检测到未登录猎聘，保持在登录页或首页等待扫码登录");
-                    // 若不在登录页，则导航到登录页并尝试切换二维码
-                    String currentUrl = null;
-                    try { currentUrl = liepinPage.url(); } catch (Exception ignored) {}
-                    try {
-                        if (currentUrl == null || !currentUrl.contains("/login")) {
-                            liepinPage.navigate("https://www.liepin.com/login");
-                            try { Thread.sleep(800); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        }
-                        // 优先点击官方切换二维码的容器
-                        Locator qrSwitch = liepinPage.locator(".switch-type-mask-img-box").first();
-                        if (isVisibleQuick(qrSwitch)) {
-                            qrSwitch.click();
-                            log.info("已切换到猎聘二维码登录页面，等待用户扫码...");
-                        } else {
-                            // 兼容新版页面：图片资源名包含 qrcode-btn，需要点击其父级按钮
-                            Locator qrImg = liepinPage.locator("img[src*='qrcode-btn']").first();
-                            if (qrImg.count() > 0 && isVisibleQuick(qrImg)) {
-                                try {
-                                    // 尝试点击父节点或最近的可点击容器
-                                    qrImg.click();
-                                } catch (Exception ignored) {
-                                    try {
-                                        Locator parentBtn = qrImg.locator("xpath=ancestor::button[1] | xpath=ancestor::*[contains(@class,'btn')][1]").first();
-                                        if (parentBtn.count() > 0 && isVisibleQuick(parentBtn)) {
-                                            parentBtn.click();
-                                        }
-                                    } catch (Exception ignored2) {}
-                                }
-                                log.info("已通过二维码按钮切换到扫码登录状态");
-                            }
-                        }
-                    } catch (Exception e) {
-                        log.debug("猎聘登录页引导/二维码切换失败: {}", e.getMessage());
-                    }
-                    return false;
-                }
-            } catch (Exception ignored) {}
-
-            // 再检查已登录特征：用户信息容器或用户头像是否存在（无需强制可见）
-            try {
-                if (liepinPage.locator("#header-quick-menu-user-info").count() > 0) {
-                    log.debug("猎聘登录检测：存在用户信息容器，判定已登录");
-                    return true;
-                }
-            } catch (Exception ignored) {}
-
-            try {
-                if (liepinPage.locator("img.header-quick-menu-user-photo, .header-quick-menu-user-photo").count() > 0) {
-                    log.debug("猎聘登录检测：存在用户头像元素，判定已登录");
-                    return true;
-                }
-            } catch (Exception ignored) {}
-
-            // 兜底：若不存在登录入口且也未找到明确已登录特征，按已登录处理（避免误判）
-            try {
-                boolean loginEntryExists = liepinPage.locator("#header-quick-menu-login, a[href*='login']").count() > 0;
-                if (!loginEntryExists) {
-                    log.info("猎聘登录检测：未发现登录入口，兜底判定为已登录");
-                    return true;
-                }
-            } catch (Exception ignored) {}
-
-            // 默认未登录
-            log.debug("猎聘登录检测：未匹配到明确特征，判定未登录");
-            return false;
-        } catch (Exception e) {
-            log.debug("猎聘登录检测异常: {}", e.getMessage());
-            return false;
-        }
-    }
-
-    /**
-     * 设置猎聘登录状态监控
-     *
-     * @param page 页面实例
-     */
-    private void setupLiepinLoginMonitoring(Page page) {
-        // 监听页面导航事件，检测URL变化
-        page.onFrameNavigated(frame -> {
-            if (frame == page.mainFrame()) {
-                // 事件回调里再调 Playwright 属于重入，会打断前台任务正在进行的导航
-                if (!liepinMonitoringPaused && !isPlaywrightBusy()) {
-                    checkLiepinLoginStatus(page);
-                }
-            }
-        });
-
-        log.info("猎聘平台登录状态监控已启用");
     }
 
     /**
@@ -1527,15 +1336,17 @@ public class PlaywrightManager {
     }
 
     /**
-     * 统一按平台保存 Cookie 到数据库
+     * 统一按平台保存 Cookie 到数据库。
+     * 猎聘不在共享上下文中，必须走 LiepinSession。
      *
-     * @param platform 平台标识（boss/liepin/51job/zhilian）
+     * @param platform 平台标识（boss/51job/zhilian）
      * @param remark   备注
      */
     public void saveCookiesToDb(String platform, String remark) {
         switch (platform) {
             case "boss" -> saveBossCookiesToDatabase(remark);
-            case "liepin" -> saveLiepinCookiesToDatabase(remark);
+            // 猎聘使用独立浏览器上下文，必须由 LiepinSession 保存，避免误存共享上下文的 Cookie
+            case "liepin" -> throw new IllegalArgumentException("猎聘Cookie请通过 LiepinSession 保存");
             case "51job" -> save51jobCookiesToDatabase(remark);
             case "zhilian" -> saveZhilianCookiesToDatabase(remark);
             default -> throw new IllegalArgumentException("Unsupported platform: " + platform);
@@ -1573,97 +1384,6 @@ public class PlaywrightManager {
     public void resumeZhilianMonitoring() {
         zhilianMonitoringPaused = false;
         log.debug("智联招聘登录监控已恢复");
-    }
-
-    /**
-     * 检查猎聘登录状态
-     *
-     * @param page 页面实例
-     */
-    private void checkLiepinLoginStatus(Page page) {
-        try {
-            boolean isLoggedIn = checkIfLiepinLoggedIn();
-            // 如果登录状态发生变化（从未登录变为已登录）
-            Boolean previousStatus = loginStatus.get("liepin");
-            if (isLoggedIn && (previousStatus == null || !previousStatus)) {
-                onLiepinLoginSuccess();
-            }
-        } catch (Exception e) {
-            // 忽略检查过程中的异常，避免影响正常流程
-            log.debug("检查猎聘平台登录状态时发生异常: {}", e.getMessage());
-        }
-    }
-
-    /**
-     * 猎聘登录成功回调
-     */
-    private void onLiepinLoginSuccess() {
-        log.info("猎聘平台登录成功");
-
-        // 更新登录状态并通知
-        setLoginStatus("liepin", true);
-
-        // 登录成功时保存 Cookie 到数据库
-        saveLiepinCookiesToDatabase("login success");
-    }
-
-    /**
-     * 保存猎聘Cookie到数据库
-     *
-     * @param remark 备注信息
-     */
-    private void saveLiepinCookiesToDatabase(String remark) {
-        try {
-            List<com.microsoft.playwright.options.Cookie> cookies = filterCookiesByDomain(context.cookies(), LIEPIN_DOMAIN);
-            // 使用ObjectMapper序列化为JSON字符串
-            String cookieJson = new ObjectMapper().writeValueAsString(cookies);
-            boolean result = cookieService.saveOrUpdateCookie("liepin", cookieJson, remark);
-            if (result) {
-                log.info("保存猎聘Cookie成功，共 {} 条，remark={}", cookies.size(), remark);
-            }
-        } catch (Exception e) {
-            log.warn("保存猎聘Cookie失败: {}", e.getMessage());
-        }
-    }
-
-    /**
-     * 主动保存猎聘Cookie到数据库（用于调试/验证）
-     */
-    public void saveLiepinCookiesToDb(String remark) {
-        saveLiepinCookiesToDatabase(remark);
-    }
-
-    /**
-     * 清理猎聘上下文中的Cookie
-     */
-    public void clearLiepinCookies() {
-        try {
-            if (context != null) {
-                context.clearCookies();
-                log.info("已清理共享上下文中的所有Cookie");
-            } else {
-                log.warn("共享上下文不存在，无法清理Cookie");
-            }
-        } catch (Exception e) {
-            log.error("清理共享上下文Cookie失败: {}", e.getMessage(), e);
-            throw new RuntimeException("清理共享上下文Cookie失败", e);
-        }
-    }
-
-    /**
-     * 暂停猎聘页面的后台登录监控（避免与业务流程并发操作页面）
-     */
-    public void pauseLiepinMonitoring() {
-        liepinMonitoringPaused = true;
-        log.debug("猎聘登录监控已暂停");
-    }
-
-    /**
-     * 恢复猎聘页面的后台登录监控
-     */
-    public void resumeLiepinMonitoring() {
-        liepinMonitoringPaused = false;
-        log.debug("猎聘登录监控已恢复");
     }
 
     /**
@@ -1764,10 +1484,7 @@ public class PlaywrightManager {
         // 否则会打断投递流程里正在进行的导航
         tryRunOnPlaywright(() -> {
             try {
-                if (liepinPage != null && !liepinMonitoringPaused) {
-                    checkLiepinLoginStatus(liepinPage);
-                }
-                // 其他平台如需也可启用（保留，但不强制）
+                // 猎聘由 LiepinSession 自己监控，不在这里处理
                 if (bossPage != null && !bossMonitoringPaused) {
                     checkLoginStatus(bossPage, "boss");
                 }
@@ -1812,10 +1529,6 @@ public class PlaywrightManager {
             if (bossPage != null) {
                 bossPage.close();
                 log.info("Boss直聘页面已关闭");
-            }
-            if (liepinPage != null) {
-                liepinPage.close();
-                log.info("猎聘页面已关闭");
             }
             if (job51Page != null) {
                 job51Page.close();
@@ -1873,11 +1586,11 @@ public class PlaywrightManager {
         playwright = null;
         context = null;
         bossPage = null;
-        liepinPage = null;
         job51Page = null;
         zhilianPage = null;
         browserClosed = false;
-        loginStatus.clear();
+        // 猎聘有自己的独立会话，Boss 重启不应该把它的登录状态一起清掉
+        loginStatus.keySet().removeIf(platform -> !"liepin".equals(platform));
         init();
     }
 

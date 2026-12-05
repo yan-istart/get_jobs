@@ -5,7 +5,7 @@ import com.getjobs.application.entity.LiepinConfigEntity;
 import com.getjobs.application.entity.LiepinOptionEntity;
 import com.getjobs.application.service.CookieService;
 import com.getjobs.application.service.LiepinService;
-import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.manager.LiepinSession;
 import com.getjobs.worker.service.LiepinJobService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,7 +32,7 @@ public class LiepinController {
     private LiepinJobService liepinJobService;
 
     @Autowired
-    private PlaywrightManager playwrightManager;
+    private LiepinSession liepinSession;
 
     @Autowired
     private CookieService cookieService;
@@ -49,7 +49,7 @@ public class LiepinController {
         Map<String, Object> response = new HashMap<>();
 
         try {
-            boolean isLoggedIn = playwrightManager.isLoggedIn("liepin");
+            boolean isLoggedIn = liepinSession.isLoggedIn();
             response.put("success", true);
             response.put("isLoggedIn", isLoggedIn);
             response.put("message", isLoggedIn ? "已登录" : "未登录");
@@ -73,7 +73,7 @@ public class LiepinController {
 
         try {
             // 未登录则不允许启动
-            if (!playwrightManager.isLoggedIn("liepin")) {
+            if (!liepinSession.isLoggedIn()) {
                 response.put("success", false);
                 response.put("message", "请先登录猎聘");
                 response.put("status", "not_logged_in");
@@ -299,14 +299,14 @@ public class LiepinController {
         Map<String, Object> response = new HashMap<>();
         try {
             // 更新登录状态为未登录并触发SSE通知
-            playwrightManager.setLoginStatus("liepin", false);
+            liepinSession.setLoggedIn(false);
 
             // 清空数据库中猎聘平台的所有 Cookie 值
             cookieService.clearCookieByPlatform("liepin", "manual logout");
 
-            // 清理运行中的上下文Cookie
+            // 只清理猎聘独立上下文，不影响 Boss 的共享上下文
             try {
-                playwrightManager.clearLiepinCookies();
+                liepinSession.clearCookies();
             } catch (Exception e) {
                 log.warn("清理猎聘上下文Cookie时发生异常，但不影响退出流程: {}", e.getMessage());
             }
@@ -329,7 +329,7 @@ public class LiepinController {
     public ResponseEntity<Map<String, Object>> saveLiepinCookie() {
         Map<String, Object> response = new HashMap<>();
         try {
-            playwrightManager.saveLiepinCookiesToDb("manual save");
+            liepinSession.saveCookiesToDb("manual save");
             response.put("success", true);
             response.put("message", "已主动保存猎聘Cookie到数据库");
             return ResponseEntity.ok(response);

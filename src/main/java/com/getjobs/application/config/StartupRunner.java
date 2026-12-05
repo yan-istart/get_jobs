@@ -6,6 +6,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
+import com.getjobs.worker.manager.LiepinSession;
 import com.getjobs.worker.manager.PlaywrightManager;
 
 import java.io.IOException;
@@ -30,6 +31,9 @@ public class StartupRunner implements ApplicationRunner {
     @Autowired
     private PlaywrightManager playwrightManager;
 
+    @Autowired
+    private LiepinSession liepinSession;
+
     @Override
     public void run(ApplicationArguments args) throws Exception {
         String urlToOpen = determineUrlToOpen();
@@ -45,6 +49,13 @@ public class StartupRunner implements ApplicationRunner {
         } catch (Exception e) {
             log.error("Playwright 初始化失败: {}", e.getMessage());
             throw e;
+        }
+
+        // 猎聘使用独立浏览器会话，可以和 Boss 同时投递；初始化失败不影响主流程
+        try {
+            liepinSession.ensureReady();
+        } catch (Exception e) {
+            log.error("猎聘独立浏览器初始化失败（稍后可从猎聘页面重试）: {}", e.getMessage());
         }
     }
 

@@ -6,6 +6,7 @@ import com.getjobs.application.entity.Job51ConfigEntity;
 import com.getjobs.application.entity.Job51OptionEntity;
 import com.getjobs.application.service.CookieService;
 import com.getjobs.application.service.Job51Service;
+import com.getjobs.worker.manager.LiepinSession;
 import com.getjobs.worker.manager.PlaywrightManager;
 // Boss 控制器已独立，移除 Boss 依赖
 import com.getjobs.worker.service.Job51JobService;
@@ -45,6 +46,7 @@ public class JobController {
     private final Job51Service job51Service;
     private final Job51JobService job51JobService;
     private final PlaywrightManager playwrightManager;
+    private final LiepinSession liepinSession;
     private final CookieService cookieService;
 
     // SSE emitter lists
@@ -110,7 +112,7 @@ public class JobController {
 
         try {
             boolean bossLoggedIn = playwrightManager.isLoggedIn("boss");
-            boolean liepinLoggedIn = playwrightManager.isLoggedIn("liepin");
+            boolean liepinLoggedIn = liepinSession.isLoggedIn();
             boolean job51LoggedIn = playwrightManager.isLoggedIn("51job");
             boolean zhilianLoggedIn = playwrightManager.isLoggedIn("zhilian");
 
